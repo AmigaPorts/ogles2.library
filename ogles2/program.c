@@ -1157,6 +1157,7 @@ static int type_shape(GLenum type, int *kind, int *components, int *columns);
 static struct NvidiaLinkedProgram *reflectNvidiaProgram(const struct NvidiaProgram *program)
 {
     ULONG attributes = 0, uniforms = 0, name_bytes = 0, locations = 0;
+    ULONG sampler_slots[2] = {0, 0};
     for (ULONG i = 0; i < program->symbol_count; ++i) {
         struct NvidiaProgramSymbol symbol;
         getNvidiaProgramSymbol(program, i, &symbol);
@@ -1226,7 +1227,15 @@ static struct NvidiaLinkedProgram *reflectNvidiaProgram(const struct NvidiaProgr
             u->places = places;
             for (unsigned stage = 0; stage < 2; ++stage) {
                 ULONG offset = stage ? symbol.fragment : symbol.vertex;
-                if (offset != UINT32_MAX) {
+                if (symbol.kind == NVIDIA_SAMPLER) {
+                    u->sampler[stage] = offset;
+                    if (offset != UINT32_MAX) {
+                        ULONG mask = ((1UL << symbol.array_size) - 1) << offset;
+                        if (sampler_slots[stage] & mask)
+                            goto invalid;
+                        sampler_slots[stage] |= mask;
+                    }
+                } else if (offset != UINT32_MAX) {
                     places->stage = stage;
                     places->offset = offset / 4;
                     places->vec_stride = 4;
@@ -1238,6 +1247,11 @@ static struct NvidiaLinkedProgram *reflectNvidiaProgram(const struct NvidiaProgr
             ++image->nuniforms;
         }
         names += length + 1;
+    }
+    for (unsigned stage = 0; stage < 2; ++stage) {
+        ULONG slots = sampler_slots[stage];
+        if (slots & (slots + 1))
+            goto invalid;
     }
     return linked;
 

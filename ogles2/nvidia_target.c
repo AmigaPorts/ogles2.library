@@ -372,9 +372,41 @@ static BOOL transferImage(struct NvidiaTarget* target, unsigned x, unsigned y, u
     return ok;
 }
 
+struct NvidiaSample* newNvidiaSample(struct ExecBase* SysBase, const struct NvidiaTarget* board, UWORD width,
+    UWORD height, UWORD level)
+{
+    struct NvidiaSample* sample = AllocVec(sizeof(*sample), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!sample)
+        return NULL;
+
+    struct NvidiaTarget* owner = &sample->owner;
+    owner->card = OpenLibrary("nvidia.card", 1);
+    owner->p96 = OpenLibrary("Picasso96API.library", 2);
+    owner->board = board->board;
+    if (owner->card != board->card || owner->p96 != board->p96 ||
+        !allocateNvidiaPlane(owner, width, height, 4, &owner->allocation, &sample->pixels)) {
+        freeNvidiaSample(SysBase, &sample);
+        return NULL;
+    }
+
+    sample->level = level;
+    return sample;
+}
+
+void freeNvidiaSample(struct ExecBase* SysBase, struct NvidiaSample** slot)
+{
+    struct NvidiaSample* sample = *slot;
+    if (sample) {
+        releaseNvidiaTarget(SysBase, &sample->owner);
+        FreeVec(sample);
+        *slot = NULL;
+    }
+}
+
 BOOL writeNvidiaPixels(
     struct NvidiaTarget* target, unsigned x, unsigned y, unsigned width, unsigned rows, const UBYTE* rgba, ULONG stride)
 {
+    target->sample_current = FALSE;
     return storeNvidiaTarget(target) && transferImage(target, x, y, width, rows, (UBYTE*)rgba, stride, TRUE);
 }
 

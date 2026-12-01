@@ -86,9 +86,12 @@ void ogles2_nvidia_clear(struct OGLES2Context* ctx, GLbitfield mask, const GLflo
     for (unsigned k = 0; k < 4; ++k)
         command.color_value[k] = color[k];
     if (command.clear_channels || command.clear_depth) {
-        if (nvidiaRender(target->card, &command))
-            target->dirty |= command.clear_channels != 0;
-        else
+        if (nvidiaRender(target->card, &command)) {
+            if (command.clear_channels) {
+                target->dirty = TRUE;
+                target->sample_current = FALSE;
+            }
+        } else
             ogles2_error(ctx, GL_INVALID_OPERATION);
     }
     unlockNvidiaTarget(target, key);
@@ -201,6 +204,44 @@ void ogles2_nvidia_draw(struct OGLES2Context* ctx, struct OGLES2Program* p, GLen
         ogles2_error(ctx, GL_INVALID_OPERATION);
         return;
     }
+    struct NvidiaSampler2D sampler_state[2][16];
+    struct NvidiaProgramSamplers samplers = {.vertex = sampler_state[0], .fragment = sampler_state[1]};
+    for (unsigned i = 0; i < p->image->nuniforms; ++i) {
+        const struct OGLES2ImageUniform* u = &p->image->uniforms[i];
+        if (u->type != GL_SAMPLER_2D)
+            continue;
+        if (!nvidiaHasSamplerInterface(target->card) || p->uniform_loc[i] == 0xffff) {
+            ogles2_error(ctx, GL_INVALID_OPERATION);
+            return;
+        }
+        unsigned elements = u->array ? u->array : 1;
+        for (unsigned e = 0; e < elements; ++e) {
+            unsigned location = p->uniform_loc[i] + e;
+            if (location >= p->nlocations || p->loc_uniform[location] != i) {
+                ogles2_error(ctx, GL_INVALID_OPERATION);
+                return;
+            }
+            struct NvidiaSampler2D desc;
+            GLenum error = ogles2_nvidia_sampler(ctx, p->sampler_unit[location], &desc);
+            if (error != GL_NO_ERROR) {
+                ogles2_error(ctx, error);
+                return;
+            }
+            for (unsigned stage = 0; stage < 2; ++stage) {
+                if (u->sampler[stage] == ~0UL)
+                    continue;
+                if (u->sampler[stage] >= 16 || e >= 16 - u->sampler[stage]) {
+                    ogles2_error(ctx, GL_INVALID_OPERATION);
+                    return;
+                }
+                unsigned slot = u->sampler[stage] + e;
+                sampler_state[stage][slot] = desc;
+                UWORD* count = stage ? &samplers.fragment_count : &samplers.vertex_count;
+                if (*count <= slot)
+                    *count = slot + 1;
+            }
+        }
+    }
     UBYTE loc[16];
     memset(loc, 0xff, sizeof(loc));
     unsigned slots = 0;
@@ -255,9 +296,11 @@ void ogles2_nvidia_draw(struct OGLES2Context* ctx, struct OGLES2Program* p, GLen
             .vertex_uniform_bytes = p->image->cbuf_words[0] * 4UL,
             .fragment_uniform_bytes = p->image->cbuf_words[1] * 4UL};
         if (ok)
-            ok = nvidiaDrawProgram(target->card, &draw);
-        if (ok)
+            ok = samplers.vertex_count || samplers.fragment_count ? nvidiaDrawSampledProgram(target->card, &draw, &samplers) : nvidiaDrawProgram(target->card, &draw);
+        if (ok) {
             target->dirty = TRUE;
+            target->sample_current = FALSE;
+        }
     }
     if (key)
         unlockNvidiaTarget(target, key);

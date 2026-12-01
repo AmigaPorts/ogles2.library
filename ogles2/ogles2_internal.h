@@ -672,6 +672,7 @@ struct OGLES2Texture *ogles2_texture_hidden(struct OGLES2Context *ctx, UWORD w, 
 void ogles2_texture_hidden_free(struct OGLES2Context *ctx, struct OGLES2Texture *t);
 /* fbo.c */
 struct NvidiaTarget *ogles2_nvidia_draw_target(struct OGLES2Context *ctx);
+GLenum ogles2_nvidia_sampler(struct OGLES2Context *, unsigned unit, struct NvidiaSampler2D *);
 BOOL ogles2_texture_nvidia_renderable(struct OGLES2Texture *, unsigned face, unsigned level);
 struct NvidiaTarget *ogles2_nvidia_texture_target(struct OGLES2Context *ctx, struct OGLES2Texture *tex,
                                                    unsigned face, unsigned level);
