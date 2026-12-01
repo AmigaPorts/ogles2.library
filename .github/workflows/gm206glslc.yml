@@ -1,0 +1,74 @@
+name: GTX 960 shader compiler
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['gm206glslc-*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native Mesa build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bison flex libdrm-dev libelf-dev libexpat1-dev libudev-dev libzstd-dev ninja-build python3-venv
+          python3 -m venv "$RUNNER_TEMP/mesa-tools"
+          "$RUNNER_TEMP/mesa-tools/bin/pip" install 'meson==1.9.1' Mako PyYAML packaging
+          echo "$RUNNER_TEMP/mesa-tools/bin" >> "$GITHUB_PATH"
+      - name: Prepare Mesa
+        run: |
+          git init -q build/mesa
+          git -C build/mesa fetch --depth 1 https://gitlab.freedesktop.org/mesa/mesa.git 74b69717c52b73494200e11e2dd97aa346d552dd
+          git -C build/mesa checkout -q --detach FETCH_HEAD
+          git -C build/mesa apply "$PWD"/tools/v3dglslc/patches/{0001,0002,0003,0004,0006}-*.patch
+          meson setup build/native build/mesa --buildtype=release -Dgallium-drivers=nouveau \
+            -Dvulkan-drivers= -Dgallium-rusticl=false -Dllvm=disabled -Dplatforms= \
+            -Dglx=disabled -Dgbm=enabled -Degl=enabled -Dgles1=disabled -Dgles2=enabled \
+            -Dopengl=true -Dglvnd=disabled -Dtools=glsl
+          ninja -C build/native src/compiler/glsl/glsl_compiler src/gallium/auxiliary/libgallium.a \
+            src/gallium/drivers/nouveau/codegen/libnouveau_codegen.a
+      - name: Build the 68k compiler
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
+            amigadev/crosstools:m68k-amigaos python3 tools/gm206glslc/build.py \
+            --mesa build/mesa --build build/native --out build/amiga
+      - name: Package the compiler with its notices
+        run: |
+          mkdir -p build/package/Libs build/package/licences
+          install -m 755 build/amiga/gm206glslc build/package/Libs/
+          cmake -E chdir build cmake -E tar xf "$PWD/release/dist/ogles2-1.3.3.lha" ogles2/licences/Mesa
+          cp -r build/ogles2/licences/Mesa build/package/licences/
+          cp LICENSE licences/License_Nouveau_Compiler.txt build/package/licences/
+          tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 \
+            -C build/package -cJf "$PWD/build/gm206glslc-amigaos.tar.xz" Libs licences
+          cd build
+          sha256sum gm206glslc-amigaos.tar.xz > gm206glslc-amigaos.tar.xz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gm206glslc-amigaos
+          path: build/gm206glslc-amigaos.tar.xz*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/gm206glslc-')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gm206glslc-amigaos
+      - name: Publish the tagged compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check gm206glslc-amigaos.tar.xz.sha256
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes "68k GTX 960 shader compiler for ogles2.library and ogles3.library." \
+            --latest=false gm206glslc-amigaos.tar.xz gm206glslc-amigaos.tar.xz.sha256

@@ -1,0 +1,20 @@
+gm206glslc compiles linked GLSL ES vertex and fragment shaders for GM206.
+Install the 68k command in LIBS: for both ogles2.library and ogles3.library.
+
+The GTX 960 shader compiler workflow builds both Mesa and the 68k executable.
+A gm206glslc-* release tag publishes gm206glslc-amigaos.tar.xz and its SHA-256
+checksum. A manual workflow run produces the same files as a build artifact.
+
+Build against Mesa 74b69717c52b73494200e11e2dd97aa346d552dd. Apply
+../v3dglslc/patches/{0001,0002,0003,0004,0006} to that source tree.
+Configure a native Meson build from it with the Nouveau Gallium driver and
+the GLSL standalone compiler enabled. Generate Mesa's native build sources
+before replaying its compile commands in the m68k-amigaos GCC 16.2 image:
+
+  python3 build.py --mesa /path/to/mesa --build /path/to/build --out /path/to/output -j 8
+
+gm206glslc.c and build.py use the project MIT license. nvc0_stages.h
+retains Christoph Bumiller's MIT notice from Mesa's nvc0/nvc0_program.c.
+The executable incorporates Mesa GLSL/NIR, Nouveau NV50IR and the existing
+Amiga compiler support from ../v3dglslc/compat. Distribute their license
+and copyright notices with the executable.
