@@ -13,10 +13,13 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DM68K_CPU=custom -DM68K_FPU=custom -DM68K_CRT=custom
           -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install"
-      - name: Build and verify the linked dispatch table
-        run: cmake --build build --parallel
-      - name: Install runtime and SDK
-        run: cmake --install build
+      - name: Build, verify the dispatch table and install
+        run: cmake --build build --parallel --target install
+      - name: Link an application against the installed SDK
+        run: >-
+          m68k-amigaos-gcc -m68020 -m68881 -mcrt=clib2 -O2
+          -Iinstall/SDK/include tests/abi_probe/abi_probe.c
+          -Linstall/SDK/lib -logles2 -o build/installed_abi_probe
       - uses: actions/upload-artifact@v4
         with:
           name: ogles2-amigaos
