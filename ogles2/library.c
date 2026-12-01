@@ -126,23 +126,24 @@ static ULONG LibReserved(void)
 }
 
 /* -30 */
-static const struct OGLES2Dispatch *OGLES2GetDispatchTableLVO(void)
+static const struct OGLES2Dispatch *LibGetDispatchTable(void)
 {
     return &ogles2_dispatch_table;
 }
 
 /* -36, private: the OGLES2Log command's "write the log now". */
-static ULONG OGLES2PrivateLogFlushLVO(void)
+static ULONG LibPrivateLogFlush(void)
 {
     return ogles2_log_flush();
 }
 
-static CONST_APTR const LibVectors[] = {
+static const APTR LibVectors[] = {
     (APTR)LibOpen,
     (APTR)LibClose,
     (APTR)LibExpunge,
     (APTR)LibReserved,
-#include "ogles2_vectors.h"
+    (APTR)LibGetDispatchTable,
+    (APTR)LibPrivateLogFlush,
     (APTR)-1
 };
 
@@ -150,7 +151,7 @@ static CONST_APTR const LibVectors[] = {
  * the Library fields itself, so there is no data table. */
 static const struct {
     ULONG size;
-    CONST_APTR const *vectors;
+    const APTR *vectors;
     const ULONG *data;
     APTR init;
 } InitTable = {

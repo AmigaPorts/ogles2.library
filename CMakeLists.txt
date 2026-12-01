@@ -2,6 +2,9 @@
 cmake_minimum_required(VERSION 3.14)
 project(ogles2.library VERSION 1.3 LANGUAGES C ASM)
 
+set(CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+include(CPM-init)
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 option(OGLES2_BUILD_TESTS "Build AmigaOS ABI and smoke tests" ON)
 
@@ -9,23 +12,8 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set(CMAKE_INSTALL_PREFIX "${PROJECT_SOURCE_DIR}/install" CACHE PATH "Install path" FORCE)
 endif()
 
-set(ogles2_sfd "${CMAKE_CURRENT_SOURCE_DIR}/sfd/ogles2_lib.sfd")
-set(sfd_dir "${CMAKE_CURRENT_BINARY_DIR}/sfd")
-file(MAKE_DIRECTORY "${sfd_dir}")
-add_custom_command(
-    OUTPUT
-        "${sfd_dir}/ogles2_vectors.h"
-        "${sfd_dir}/ogles2_lib.fd"
-        "${sfd_dir}/ogles2_lib.i"
-    COMMAND sfdc --mode=functable --output "${sfd_dir}/ogles2_vectors.h" "${ogles2_sfd}"
-    COMMAND sfdc --mode=fd --output "${sfd_dir}/ogles2_lib.fd" "${ogles2_sfd}"
-    COMMAND sfdc --mode=lvo --output "${sfd_dir}/ogles2_lib.i" "${ogles2_sfd}"
-    DEPENDS "${ogles2_sfd}"
-    VERBATIM
-)
-install(FILES "${ogles2_sfd}" DESTINATION SDK/sfd)
-install(FILES "${sfd_dir}/ogles2_lib.fd" DESTINATION SDK/fd)
-install(FILES "${sfd_dir}/ogles2_lib.i" DESTINATION SDK/include/lvo)
+sfdc(sfd/ogles2_lib.sfd)
+target_include_directories(ogles2 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_BINARY_DIR}/gen/include)
 
 set(ogles2_generated "${CMAKE_CURRENT_BINARY_DIR}/gen")
 set(ogles2_sources
@@ -46,6 +34,7 @@ add_custom_command(OUTPUT ${ogles2_outputs}
     DEPENDS gen/gen_ogles2.py gen/api.txt gen/agl.txt gen/abi_order.txt gen/khronos/gl.xml ${ogles2_sources}
     VERBATIM)
 add_custom_target(ogles2_generate DEPENDS ${ogles2_outputs})
+add_dependencies(ogles2 ogles2_generate)
 
 set(ogles2_cpu -m68020 -m68881 -mcrt=clib2)
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_COMPILER_VERSION VERSION_LESS 7)
@@ -63,17 +52,16 @@ target_compile_options(ogles2_v3dcore PRIVATE ${ogles2_cpu} -O2 -fno-strict-alia
     -fno-builtin-cos -fno-builtin-sin -finline-functions -save-temps=obj)
 
 add_executable(ogles2_resident ogles2/start.s ${ogles2_sources}
-    "${sfd_dir}/ogles2_vectors.h"
     "${ogles2_generated}/ogles2/dispatch_table.c" "${ogles2_generated}/ogles2/stubs.c")
-add_dependencies(ogles2_resident ogles2_generate)
+add_dependencies(ogles2_resident ogles2_generate ogles2)
 set_target_properties(ogles2_resident PROPERTIES OUTPUT_NAME "ogles2.library.debug")
-target_include_directories(ogles2_resident PRIVATE "${sfd_dir}" include ogles2 v3dcore/include v3dcore/hw
+target_include_directories(ogles2_resident PRIVATE include ogles2 v3dcore/include v3dcore/hw
     "${ogles2_generated}/include" "${ogles2_generated}/ogles2")
 target_compile_options(ogles2_resident PRIVATE ${ogles2_cpu} -O2 -fno-strict-aliasing
     "$<$<COMPILE_LANGUAGE:C>:-save-temps=obj>")
 target_link_options(ogles2_resident PRIVATE ${ogles2_cpu} -nostdlib -nostartfiles -nodefaultlibs
     "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/ogles2.library.map")
-target_link_libraries(ogles2_resident PRIVATE ogles2_v3dcore gcc)
+target_link_libraries(ogles2_resident PRIVATE ogles2 ogles2_v3dcore gcc)
 
 set(ogles2_binary "${CMAKE_CURRENT_BINARY_DIR}/Libs/ogles2.library")
 add_custom_command(OUTPUT "${ogles2_binary}"
@@ -127,6 +115,9 @@ endif()
 install(PROGRAMS "${ogles2_binary}" "${ogles2_compiler}" DESTINATION Libs)
 install(TARGETS OGLES2Log RUNTIME DESTINATION C)
 install(TARGETS ogles2_client ARCHIVE DESTINATION SDK/lib)
+install(FILES sfd/ogles2_lib.sfd DESTINATION Developer/sfd)
+install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/include/" DESTINATION Developer/include)
+install(FILES sfd/ogles2_lib.sfd DESTINATION SDK/sfd)
 install(DIRECTORY include/ "${ogles2_generated}/include/" DESTINATION SDK/include)
 install(FILES release/ogles2.doc DESTINATION SDK/doc)
 install(FILES release/GettingStarted.txt DESTINATION Developer/ogles2)
