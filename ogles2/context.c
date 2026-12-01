@@ -4,6 +4,7 @@
  * GPU pools (v3dcore's V3DContext, device.c).
  */
 #include <exec/memory.h>
+#include <intuition/screens.h>
 #include <utility/tagitem.h>
 #include <proto/exec.h>
 #include <proto/utility.h>
@@ -60,12 +61,9 @@ struct OGLES2Context *ogles2_aglCreateContext2(ULONG *errcode, struct TagItem *t
         why = OGLES2_CCE_BAD_TAGS;
         goto fail;
     }
-    /* Opened even for a state-only context, so GL_RENDERER is real when a
-     * GPU exists. */
-    if (!ogles2_device_open() && !state_only) {
-        why = OGLES2_CCE_NO_GPU;
-        goto fail;
-    }
+    /* A state-only context may report the Pi renderer without a drawable. */
+    if (state_only)
+        ogles2_device_open();
     ctx = AllocVec(sizeof(*ctx), MEMF_ANY | MEMF_CLEAR);
     if (!ctx) {
         why = OGLES2_CCE_NOMEM;
@@ -75,12 +73,6 @@ struct OGLES2Context *ogles2_aglCreateContext2(ULONG *errcode, struct TagItem *t
     ctx->debug_shader_log = debug_shader_log;
     ctx->error = GL_NO_ERROR;
     ogles2_state_init(ctx);
-    /* The objects: with's group, or one of its own (share.c). */
-    if (!ogles2_share_join(ctx, with)) {
-        why = OGLES2_CCE_NOMEM;
-        goto fail_ctx;
-    }
-
     while ((t = NextTagItem(&state)))
         if (!known_tag(t->ti_Tag))
             ogles2_log("aglCreateContext2: tag 0x%08lx = 0x%08lx not supported yet", t->ti_Tag,
@@ -160,12 +152,48 @@ struct OGLES2Context *ogles2_aglCreateContext2(ULONG *errcode, struct TagItem *t
             ctx->msaa = t->ti_Data >= 2;
         else if (GetVar((STRPTR) "OGLES2/MSAA", (STRPTR)var, sizeof(var), GVF_GLOBAL_ONLY) > 0)
             ctx->msaa = var[0] >= '2' && var[0] <= '9';
-        ctx->v3d = ogles2_device_context_new((UWORD)ctx->width, (UWORD)ctx->height, v3d_depth, ctx->msaa);
-        if (!ctx->v3d) {
-            ogles2_display_close(&ctx->display);
-            why = OGLES2_CCE_NOMEM;
+        /* Choose the renderer by the owner of the actual display. Window
+         * drawables must also keep their offscreen bitmap on that board. */
+        struct BitMap *front = ctx->display.screen ? ctx->display.screen->RastPort.BitMap : ctx->display.bitmap;
+        enum NvidiaOwner owner = acquireNvidiaTarget(SysBase, front, &ctx->nvidia);
+        if (owner == NVIDIA_UNSUPPORTED) {
+            why = OGLES2_CCE_UNSUPPORTED;
             goto fail_ctx;
         }
+        if (owner == NVIDIA_PROGRAMMABLE) {
+            if (stencil || ctx->msaa) {
+                why = OGLES2_CCE_UNSUPPORTED;
+                goto fail_ctx;
+            }
+            ctx->display.private_target = &ctx->nvidia;
+            BOOL sized = ctx->display.private_window ?
+                resizeNvidiaWindow(&ctx->nvidia, front, ctx->width, ctx->height, ctx->depth_bits) :
+                resizeNvidiaTarget(&ctx->nvidia, ctx->display.bitmap, ctx->width, ctx->height, ctx->depth_bits);
+            if (!sized) {
+                why = OGLES2_CCE_NO_DISPLAY;
+                goto fail_ctx;
+            }
+        } else {
+            if (!ogles2_device_open()) {
+                why = OGLES2_CCE_NO_GPU;
+                goto fail_ctx;
+            }
+            ctx->v3d = ogles2_device_context_new(ctx->width, ctx->height, v3d_depth, ctx->msaa);
+            if (!ctx->v3d) {
+                why = OGLES2_CCE_NOMEM;
+                goto fail_ctx;
+            }
+        }
+    }
+    if (with && with->nvidia.board != ctx->nvidia.board) {
+        why = OGLES2_CCE_BAD_TAGS;
+        goto fail_ctx;
+    }
+    if (!ogles2_share_join(ctx, with)) {
+        why = OGLES2_CCE_NOMEM;
+        goto fail_ctx;
+    }
+    if (!state_only) {
         ObtainSemaphore(&OGLES2LibBase->lock);
         OGLES2LibBase->contexts++;
         ReleaseSemaphore(&OGLES2LibBase->lock);
@@ -192,7 +220,9 @@ struct OGLES2Context *ogles2_aglCreateContext2(ULONG *errcode, struct TagItem *t
     return ctx;
 
 fail_ctx:
-    ogles2_share_leave(ctx); /* nothing made yet: a group of its own is freed */
+    releaseNvidiaTarget(SysBase, &ctx->nvidia);
+    ogles2_device_context_free(ctx->v3d);
+    ogles2_display_close(&ctx->display);
     ctx->magic = 0;
     FreeVec(ctx);
 fail:
@@ -230,12 +260,17 @@ void ogles2_aglDestroyContext(struct OGLES2Context *ctx)
     ogles2_share_leave(ctx);
     if (group)
         ReleaseSemaphore(group);
-    if (ctx->v3d) {
+    if (ctx->v3d || ctx->nvidia.board) {
         ObtainSemaphore(&OGLES2LibBase->lock);
         OGLES2LibBase->contexts--;
         if (OGLES2LibBase->pend_ctx == ctx) /* ogles2_job_discard waited for it */
             OGLES2LibBase->pend_ctx = 0;
         ReleaseSemaphore(&OGLES2LibBase->lock);
+    }
+    if (ctx->nvidia.board) {
+        if (!storeNvidiaTarget(&ctx->nvidia))
+            ogles2_log("aglDestroyContext: could not resolve the NVIDIA drawable");
+        releaseNvidiaTarget(SysBase, &ctx->nvidia);
     }
     ogles2_device_context_free(ctx->v3d);
     ogles2_display_close(&ctx->display);
@@ -302,7 +337,7 @@ const GLubyte *ogles2_glGetString(struct OGLES2Context *ctx, GLenum name)
     case GL_VENDOR:
         return (const GLubyte *)"ogles2.library";
     case GL_RENDERER:
-        return (const GLubyte *)ogles2_device_renderer();
+        return (const GLubyte *)(ctx->nvidia.board ? "NVIDIA GM206" : ogles2_device_renderer());
     case GL_VERSION: /* must begin "OpenGL ES 2.0" (plan section 7.10) */
         return (const GLubyte *)"OpenGL ES 2.0 ogles2.library 1.3";
     case GL_SHADING_LANGUAGE_VERSION: /* must begin "OpenGL ES GLSL ES 1.00" */

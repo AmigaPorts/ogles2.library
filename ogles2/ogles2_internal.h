@@ -4,6 +4,7 @@
  * ogles2.library internals shared by the library's own files.
  */
 #include <exec/types.h>
+#include "nvidia_target.h"
 #include <exec/libraries.h>
 #include <exec/semaphores.h>
 #include <dos/dos.h>
@@ -294,6 +295,7 @@ struct OGLES2Image
     BOOL a2c_tried;
     char *vs_src, *fs_src;
     struct OGLES2Image *next;             /* the context's program cache (program.c) */
+    struct NvidiaProgramHandle *nvidia_program;
 };
 
 /* GL shader and program objects share one name space (GLES 2.0 section 2.10). */
@@ -394,6 +396,8 @@ struct OGLES2Display
     struct RastPort rastport;       /* window mode: ClipBlit source over bitmap */
     UWORD width, height;
     BOOL own_screen, own_window, own_bitmap, vsync;
+    BOOL private_window;
+    struct NvidiaTarget *private_target;
     BOOL direct;                    /* window mode, the window its private screen's whole size:
                                      * bitmap is the screen's, no copy (display.c) */
     int rb_swap;                    /* 1: BGRA32 target, 0: RGBA32 */
@@ -450,7 +454,8 @@ struct OGLES2Context
     ULONG width, height; /* default framebuffer size; 0 without a display */
     struct OGLES2State state;
     struct OGLES2Display display;   /* zeroed for a state-only (test) context */
-    struct V3DContext *v3d;         /* GPU pools and control lists; NULL state-only */
+    struct V3DContext *v3d;         /* Pi GPU pools and control lists */
+    struct NvidiaTarget nvidia;     /* active only when this board owns the drawable */
     UBYTE depth_bits, stencil_bits; /* of the default framebuffer */
     UBYTE depth_format;             /* OGLES2_DEPTH_*: the tile buffer's depth type */
     BOOL msaa;                      /* 4x MSAA on the default framebuffer (OGLES2_CCT_PISTORM_MSAA) */
@@ -588,7 +593,7 @@ void ogles2_display_wait_refresh(struct OGLES2Display *d);
 void ogles2_display_wait_done(struct OGLES2Display *d);
 /* glReadPixels: w x h pixels from (x, y) (GL's origin, the bottom-left),
  * clipped by the caller, as RGBA bytes, bottom row first, `stride` apart. */
-void ogles2_display_read(struct OGLES2Display *d, UWORD x, UWORD y, UWORD w, UWORD h, UBYTE *dst,
+BOOL ogles2_display_read(struct OGLES2Display *d, UWORD x, UWORD y, UWORD w, UWORD h, UBYTE *dst,
                          ULONG stride);
 
 /* ---- programs (program.c) and drawing (draw.c) ---- */
@@ -666,6 +671,10 @@ struct OGLES2Texture *ogles2_texture_hidden(struct OGLES2Context *ctx, UWORD w, 
                                             GLenum format, GLenum type);
 void ogles2_texture_hidden_free(struct OGLES2Context *ctx, struct OGLES2Texture *t);
 /* fbo.c */
+struct NvidiaTarget *ogles2_nvidia_draw_target(struct OGLES2Context *ctx);
+BOOL ogles2_texture_nvidia_renderable(struct OGLES2Texture *, unsigned face, unsigned level);
+struct NvidiaTarget *ogles2_nvidia_texture_target(struct OGLES2Context *ctx, struct OGLES2Texture *tex,
+                                                   unsigned face, unsigned level);
 void ogles2_fb_update(struct OGLES2Context *ctx);       /* the fb_* fields from the binding */
 GLenum ogles2_fb_status(struct OGLES2Context *ctx);     /* of the draw framebuffer */
 BOOL ogles2_fb_ready(struct OGLES2Context *ctx);        /* complete; else GL_INVALID_FRAMEBUFFER_OPERATION */
@@ -702,6 +711,9 @@ BOOL ogles2_compile_program_a2c(const char *vs, const char *fs, const char *path
                                 ULONG log_size);
 /* One shader through the front end: 1 compiled, 0 GLSL errors (in log),
  * -1 the compiler could not be run. */
+BOOL ogles2_nvidia_compile_shader(struct OGLES2Context *ctx, const struct OGLES2Shader *shader, char **info);
+BOOL ogles2_nvidia_compile_linked(struct OGLES2Context *ctx, struct OGLES2Program *program,
+                                void **bundle, ULONG *size, char **info);
 int ogles2_compile_shader(BOOL fragment, const char *src, char *log, ULONG log_size);
 void ogles2_compiler_stop(void);
 /* buffer.c */
@@ -710,6 +722,10 @@ BOOL ogles2_buffer_query(struct OGLES2Context *ctx, GLenum pname, GLint *v);
 struct OGLES2Buffer *ogles2_buffer_array(struct OGLES2Context *ctx);
 GLuint ogles2_buffer_name(const struct OGLES2Buffer *b);
 ULONG ogles2_buffer_size(const struct OGLES2Buffer *b);
+const UBYTE *ogles2_buffer_shadow(struct OGLES2Context *ctx, struct OGLES2Buffer *buffer);
+void ogles2_nvidia_clear(struct OGLES2Context *ctx, GLbitfield mask, const GLfloat color[4], GLfloat depth);
+void ogles2_nvidia_draw(struct OGLES2Context *ctx, struct OGLES2Program *program, GLenum mode,
+    ULONG first, ULONG count, GLenum type, const void *indices, LONG base, ULONG instances);
 const void *ogles2_buffer_indices(struct OGLES2Context *ctx, ULONG offset, ULONG bytes, BOOL *bad);
 const UBYTE *ogles2_buffer_stream(const struct OGLES2Buffer *b);
 ULONG ogles2_buffer_copy(struct OGLES2Context *ctx, struct OGLES2Buffer *b, ULONG offset, GLint size,

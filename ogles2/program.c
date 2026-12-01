@@ -31,6 +31,7 @@
 #include <string.h>
 #include "ogles2_internal.h"
 #include "builtin_shaders.h"
+#include <nvidia/program.h>
 #include "blake3.h"
 
 /* ---- the built-in image ---- */
@@ -198,6 +199,15 @@ static void release_shader(struct OGLES2Context *ctx, struct OGLES2Shader *s)
         free_shader(ctx, s);
 }
 
+/* A linked NVIDIA executable owns one card program and its reflection data.
+ * The share group keeps the card open through the last program deletion. */
+struct NvidiaLinkedProgram
+{
+    struct OGLES2Image image;
+    struct Library *card;
+    UBYTE location[OGLES2_MAX_VERTEX_ATTRIBS];
+};
+
 static void unlink_program(struct OGLES2Context *ctx, struct OGLES2Program *p)
 {
     int k;
@@ -223,7 +233,12 @@ static void unlink_program(struct OGLES2Context *ctx, struct OGLES2Program *p)
     p->rec_tmpl = 0;
     p->var_ok = FALSE;
     p->nsamplers = 0xff;
-    p->image = 0; /* images belong to the context's cache */
+    if (p->image && p->image->nvidia_program) {
+        struct NvidiaLinkedProgram *linked = (struct NvidiaLinkedProgram *)p->image;
+        nvidiaDeleteProgram(linked->card, linked->image.nvidia_program);
+        FreeVec(linked);
+    }
+    p->image = 0;
     p->linked = GL_FALSE;
     (void)ctx;
 }
@@ -415,6 +430,10 @@ void ogles2_glCompileShader(struct OGLES2Context *ctx, GLuint shader)
     s->compiled = GL_FALSE;
     if (!s->source)
         return;
+    if (ctx->nvidia.board) {
+        s->compiled = ogles2_nvidia_compile_shader(ctx, s, &s->info_log) ? GL_TRUE : GL_FALSE;
+        return;
+    }
     if (!(compiler = ogles2_compiler_id())) {
         s->compiled = GL_TRUE;
         return;
@@ -1129,6 +1148,149 @@ static BOOL bind_image(struct OGLES2Program *p, const struct OGLES2Image *im)
     return TRUE;
 }
 
+static int type_shape(GLenum type, int *kind, int *components, int *columns);
+
+/* Convert GM206 reflection into the same active variables and constant-buffer
+ * placements used by the public GL calls. The compiler chooses fetch slots
+ * independently of GLES locations. The two stages can also place a shared
+ * uniform at different offsets. */
+static struct NvidiaLinkedProgram *reflectNvidiaProgram(const struct NvidiaProgram *program)
+{
+    ULONG attributes = 0, uniforms = 0, name_bytes = 0, locations = 0;
+    for (ULONG i = 0; i < program->symbol_count; ++i) {
+        struct NvidiaProgramSymbol symbol;
+        getNvidiaProgramSymbol(program, i, &symbol);
+        ULONG length = strlen(symbol.name) + 1;
+        if (length > 0x7fffffffUL - name_bytes)
+            return NULL;
+        name_bytes += length;
+
+        if (symbol.kind == NVIDIA_ATTRIBUTE) {
+            if (++attributes > OGLES2_MAX_VERTEX_ATTRIBS || symbol.array_size != 1)
+                return NULL;
+        } else {
+            ++uniforms;
+            if (symbol.array_size > 65534 - locations)
+                return NULL;
+            locations += symbol.array_size;
+        }
+    }
+
+    ULONG bytes = sizeof(struct NvidiaLinkedProgram) + attributes * sizeof(struct OGLES2ImageAttrib) +
+        uniforms * (sizeof(struct OGLES2ImageUniform) + 2 * sizeof(struct OGLES2Place));
+    if (name_bytes > 0x7fffffffUL - bytes)
+        return NULL;
+
+    struct NvidiaLinkedProgram *linked = AllocVec(bytes + name_bytes, MEMF_ANY | MEMF_CLEAR);
+    if (!linked)
+        return NULL;
+
+    struct OGLES2Image *image = &linked->image;
+    struct OGLES2ImageAttrib *attrs = (void *)(linked + 1);
+    struct OGLES2ImageUniform *vars = (void *)(attrs + attributes);
+    struct OGLES2Place *places = (void *)(vars + uniforms);
+    char *names = (void *)(places + 2 * uniforms);
+    image->attribs = attrs;
+    image->uniforms = vars;
+    image->cbuf_words[0] = program->vertex.uniform_bytes / 4;
+    image->cbuf_words[1] = program->fragment.uniform_bytes / 4;
+    image->name = "NVIDIA GLSL program";
+
+    for (ULONG i = 0; i < program->symbol_count; ++i) {
+        struct NvidiaProgramSymbol symbol;
+        int kind, components, columns;
+        getNvidiaProgramSymbol(program, i, &symbol);
+        if (!type_shape(symbol.type, &kind, &components, &columns))
+            goto invalid;
+
+        ULONG length = strlen(symbol.name);
+        memcpy(names, symbol.name, length + 1);
+        if (symbol.kind == NVIDIA_ATTRIBUTE) {
+            linked->location[image->nattribs] = symbol.location;
+            struct OGLES2ImageAttrib *a = &attrs[image->nattribs++];
+            a->name = names;
+            a->type = symbol.type;
+            a->slot = symbol.vertex;
+            a->columns = columns;
+        } else {
+            struct OGLES2ImageUniform *u = &vars[image->nuniforms];
+            u->name = names;
+            u->type = symbol.type;
+            if (length >= 3 && str_eq(names + length - 3, "[0]")) {
+                names[length - 3] = 0;
+                u->array = symbol.array_size;
+            } else if (symbol.array_size > 1) {
+                u->array = symbol.array_size;
+            }
+            u->sampler[0] = u->sampler[1] = ~0UL;
+            u->places = places;
+            for (unsigned stage = 0; stage < 2; ++stage) {
+                ULONG offset = stage ? symbol.fragment : symbol.vertex;
+                if (offset != UINT32_MAX) {
+                    places->stage = stage;
+                    places->offset = offset / 4;
+                    places->vec_stride = 4;
+                    places->elem_stride = 4 * columns;
+                    ++places;
+                    ++u->nplaces;
+                }
+            }
+            ++image->nuniforms;
+        }
+        names += length + 1;
+    }
+    return linked;
+
+invalid:
+    FreeVec(linked);
+    return NULL;
+}
+
+static void linkNvidiaProgram(struct OGLES2Context *ctx, struct OGLES2Program *p)
+{
+    void *bundle;
+    ULONG bytes;
+    char *log;
+    BOOL compiled = ogles2_nvidia_compile_linked(ctx, p, &bundle, &bytes, &log);
+    set_log(p, log ? log : (compiled ? "" : "NVIDIA shader compilation failed"), 0);
+    if (log)
+        FreeVec(log);
+    if (!compiled)
+        return;
+
+    struct NvidiaProgram decoded;
+    struct NvidiaLinkedProgram *linked = NULL;
+    if (readNvidiaProgram(bundle, bytes, &decoded))
+        linked = reflectNvidiaProgram(&decoded);
+
+    if (linked) {
+        struct RenderInfo surface;
+        LONG key = lockNvidiaTarget(&ctx->nvidia, &surface);
+        if (key) {
+            linked->card = ctx->nvidia.card;
+            linked->image.nvidia_program = nvidiaCreateProgram(linked->card, &surface, bundle, bytes);
+            unlockNvidiaTarget(&ctx->nvidia, key);
+        }
+    }
+    FreeVec(bundle);
+
+    if (!linked || !linked->image.nvidia_program) {
+        set_log(p, linked ? "The NVIDIA card could not load the linked program" :
+            "Invalid or unsupported NVIDIA program reflection", 0);
+        if (linked)
+            FreeVec(linked);
+        return;
+    }
+    if (!bind_image(p, &linked->image)) {
+        nvidiaDeleteProgram(linked->card, linked->image.nvidia_program);
+        FreeVec(linked);
+        unlink_program(ctx, p);
+        return;
+    }
+    memcpy(p->attrib_index, linked->location, linked->image.nattribs);
+    p->linked = GL_TRUE;
+}
+
 static void describe_variants(struct OGLES2Program *p, const struct OGLES2Image *im, const char *hex);
 
 void ogles2_glLinkProgram(struct OGLES2Context *ctx, GLuint program)
@@ -1152,6 +1314,10 @@ void ogles2_glLinkProgram(struct OGLES2Context *ctx, GLuint program)
             set_log(p, "the fragment shader did not compile:\n", p->fs->info_log);
         else
             set_log(p, "a compiled vertex shader and fragment shader must be attached", 0);
+        return;
+    }
+    if (ctx->nvidia.board) {
+        linkNvidiaProgram(ctx, p);
         return;
     }
     bindings = aliased_bindings(p);
@@ -1403,6 +1569,10 @@ void ogles2_glProgramBinaryOES(struct OGLES2Context *ctx, GLuint program, GLenum
         return;
     }
     unlink_program(ctx, p);
+    if (ctx->nvidia.board) {
+        set_log(p, "The V3D program binary targets another GPU", 0);
+        return;
+    }
     if (!binary || length <= 0) {
         set_log(p, "the program binary was refused: ", "empty");
         return;

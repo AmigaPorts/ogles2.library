@@ -12,6 +12,7 @@ CC     := $(CROSS)gcc
 AR     := $(CROSS)ar
 STRIP  := $(CROSS)strip
 PYTHON ?= python3
+NVIDIA_PROGRAM_LIB ?= -lnvidia_program
 
 # -fbbb=...: bebbo's optimiser without "e" (eliminate dead assignments +
 # redundant loads), which deletes the fintrz of every float->integer
@@ -22,7 +23,7 @@ CPU    := -mcpu=68020 -m68881 -fbbb=abcfhilmnprsz0
 # a hang loses nothing). Use its own B, e.g. B=~/ogles2-build/m68k-sync.
 CFLAGS := -std=gnu99 -O2 -Wall -Wextra -Wno-unused-parameter -fno-strict-aliasing $(CPU) -mcrt=clib2 \
           $(EXTRA_CFLAGS)
-INC    := -Iinclude -I$(B)/gen/include -Iogles2 -I$(B)/gen/ogles2
+INC    := $(if $(NVIDIA_SDK_INCLUDE_DIR),-I$(NVIDIA_SDK_INCLUDE_DIR)) -Iinclude -I$(B)/gen/include -Iogles2 -I$(B)/gen/ogles2
 # Library objects must not pull C library or startup code.
 LIBLINK := $(CPU) -mcrt=clib2 -nostdlib -nostartfiles -nodefaultlibs -noixemul
 
@@ -36,7 +37,7 @@ V3D_OBJ   := $(V3D_SRC:%=$(B)/obj/v3dcore/%.o)
 V3D_HDR   := $(wildcard v3dcore/include/*.h v3dcore/hw/*.h)
 
 GEN_STAMP := $(B)/gen/.stamp
-LIB_SRC   := ogles2/library.c ogles2/log.c ogles2/context.c ogles2/device.c ogles2/runtime.c \
+LIB_SRC   := ogles2/library.c ogles2/log.c ogles2/context.c ogles2/nvidia_target.c ogles2/nvidia_draw.c ogles2/nvidia_compiler.c ogles2/device.c ogles2/runtime.c \
              ogles2/state.c ogles2/display.c ogles2/job.c ogles2/frame.c ogles2/program.c \
              ogles2/draw.c ogles2/v3dp.c ogles2/blake3.c ogles2/texture.c \
              ogles2/buffer.c ogles2/compiler.c ogles2/etc1.c ogles2/fbo.c ogles2/copy.c ogles2/share.c \
@@ -105,7 +106,7 @@ $(B)/obj/gen/%.o: $(B)/gen/ogles2/%.c $(GEN_STAMP) Makefile
 
 # start.o first: the file's first code is "return -1" (start.s).
 $(B)/ogles2.library.debug: $(LIB_OBJ) $(B)/libv3dcore.a
-	$(CC) $(LIBLINK) -Wl,-Map,$(B)/ogles2.library.map -o $@ $(LIB_OBJ) $(B)/libv3dcore.a -lgcc
+	$(CC) $(LIBLINK) -Wl,-Map,$(B)/ogles2.library.map -o $@ $(LIB_OBJ) $(B)/libv3dcore.a $(NVIDIA_PROGRAM_LIB) -lgcc
 # The linked table, checked slot by slot against abi_order.txt before stripping.
 $(B)/ogles2.library: $(B)/ogles2.library.debug gen/verify_table.py gen/abi_order.txt
 	$(PYTHON) gen/verify_table.py $< gen/abi_order.txt

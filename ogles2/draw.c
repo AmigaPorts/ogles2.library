@@ -1728,6 +1728,10 @@ void ogles2_glDrawArrays(struct OGLES2Context *ctx, GLenum mode, GLint first, GL
     if (!ogles2_fb_ready(ctx)) /* GL_INVALID_FRAMEBUFFER_OPERATION */
         return;
     p = ctx->program;
+    if (ctx->nvidia.board) {
+        ogles2_nvidia_draw(ctx, p, mode, first, count, 0, NULL, 0, 1);
+        return;
+    }
     if (!p || !ctx->v3d || count == 0) /* no program: undefined; nothing is drawn */
         return;
     if (!arrays_ok(ctx, p, (ULONG)first + (ULONG)count, "glDrawArrays"))
@@ -1764,7 +1768,7 @@ static void draw_elements(struct OGLES2Context *ctx, GLenum mode, GLsizei count,
     if (!ogles2_fb_ready(ctx))
         return;
     p = ctx->program;
-    if (!p || !ctx->v3d || count == 0)
+    if (!p || (!ctx->v3d && !ctx->nvidia.board) || count == 0)
         return;
     {
         /* With an element buffer bound, `indices` is the offset into it. */
@@ -1779,6 +1783,10 @@ static void draw_elements(struct OGLES2Context *ctx, GLenum mode, GLsizei count,
             indices = in;
         else if (!indices)
             return;
+    }
+    if (ctx->nvidia.board) {
+        ogles2_nvidia_draw(ctx, p, mode, 0, count, type, indices, basevertex, 1);
+        return;
     }
 scan:
     /* Mesa's state tracker: copy only the range the indices use. Without

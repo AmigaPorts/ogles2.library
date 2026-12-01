@@ -693,15 +693,18 @@ static int lookup(struct OGLES2Context *ctx, GLenum pname, struct value *v)
     case GL_RED_BITS:
     case GL_GREEN_BITS:
     case GL_BLUE_BITS:
-    case GL_ALPHA_BITS: /* the default framebuffer is RGBA8 (plan 7.2) */
+    case GL_ALPHA_BITS:
     case GL_DEPTH_BITS:
     case GL_STENCIL_BITS:
         v->kind = K_INT; v->n = 1;
         if (ctx->draw_fb) /* a framebuffer object's (fbo.c) */
             ogles2_fbo_query(ctx, pname, &v->i[0]);
+        else if (pname == GL_DEPTH_BITS || pname == GL_STENCIL_BITS)
+            v->i[0] = pname == GL_DEPTH_BITS ? ctx->depth_bits : ctx->stencil_bits;
+        else if (ctx->nvidia.format == RGBFB_R5G6B5PC)
+            v->i[0] = pname == GL_GREEN_BITS ? 6 : pname == GL_ALPHA_BITS ? 0 : 5;
         else
-            v->i[0] = pname == GL_DEPTH_BITS ? ctx->depth_bits
-                    : pname == GL_STENCIL_BITS ? ctx->stencil_bits : ctx->v3d ? 8 : 0;
+            v->i[0] = ctx->v3d || ctx->nvidia.board ? 8 : 0;
         return 1;
     case GL_SAMPLE_BUFFERS: /* 4x MSAA on the default framebuffer only (plan 7.2) */
     case GL_SAMPLES:

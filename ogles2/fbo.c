@@ -68,6 +68,7 @@
 
 struct OGLES2Renderbuffer
 {
+    APTR nvidia_depth_raw, nvidia_depth;
     GLuint name;
     BOOL bound_once;
     GLenum format;              /* GL_RGBA4 until storage is given (GLES 2.0 table 6.23) */
@@ -154,6 +155,10 @@ static struct OGLES2Renderbuffer *rb_by_name(struct OGLES2FboState *fs, GLuint n
 
 static void rb_free_storage(struct OGLES2Context *ctx, struct OGLES2Renderbuffer *rb)
 {
+    if (rb->nvidia_depth_raw) {
+        freeNvidiaPlane(&ctx->nvidia, rb->nvidia_depth_raw);
+        rb->nvidia_depth_raw = rb->nvidia_depth = NULL;
+    }
     if (rb->color)
         ogles2_texture_hidden_free(ctx, rb->color);
     rb->color = 0;
@@ -301,7 +306,7 @@ void ogles2_fbo_texture_deleted(struct OGLES2Context *ctx, struct OGLES2Texture 
     ogles2_fb_update(ctx);
 }
 
-static GLenum status_of(struct OGLES2Framebuffer *fb);
+static GLenum status_of(struct OGLES2Context *ctx, struct OGLES2Framebuffer *fb);
 
 /* glCopyTexImage2D and glCopyTexSubImage2D on the GPU (copy.c): an object
  * of the context's own, never named or bound by the application, its colour
@@ -325,7 +330,7 @@ struct OGLES2Framebuffer *ogles2_fbo_copy_target(struct OGLES2Context *ctx, stru
     }
     at = &fb->att[ATT_COLOR];
     if (at->type == GL_TEXTURE && at->tex == t && at->face == face && at->level == level)
-        return status_of(fb) == GL_FRAMEBUFFER_COMPLETE ? fb : 0;
+        return status_of(ctx, fb) == GL_FRAMEBUFFER_COMPLETE ? fb : 0;
     before_fb_change(ctx, fb);
     ogles2_texture_attach(t); /* first: the same texture again must not free an orphan */
     att_clear(ctx, at, FALSE);
@@ -333,7 +338,7 @@ struct OGLES2Framebuffer *ogles2_fbo_copy_target(struct OGLES2Context *ctx, stru
     at->tex = t;
     at->face = (UBYTE)face;
     at->level = (UBYTE)level;
-    return status_of(fb) == GL_FRAMEBUFFER_COMPLETE ? fb : 0; /* no GL error: the CPU copies then */
+    return status_of(ctx, fb) == GL_FRAMEBUFFER_COMPLETE ? fb : 0; /* no GL error: the CPU copies then */
 }
 
 /* The bound framebuffer's colour image for glCopyTex* on the GPU (copy.c):
@@ -614,6 +619,10 @@ void ogles2_glRenderbufferStorage(struct OGLES2Context *ctx, GLenum target, GLen
         ogles2_error(ctx, GL_INVALID_OPERATION);
         return;
     }
+    if (ctx->nvidia.board && internalformat != GL_RGBA8_OES && internalformat != GL_DEPTH_COMPONENT16) {
+        ogles2_error(ctx, GL_INVALID_OPERATION);
+        return;
+    }
     {
         struct OGLES2Context *m; /* any member's job that uses it, first */
         for (m = ctx->share->first; m; m = m->share_next)
@@ -623,7 +632,16 @@ void ogles2_glRenderbufferStorage(struct OGLES2Context *ctx, GLenum target, GLen
     rb->format = internalformat;
     rb->w = (UWORD)width;
     rb->h = (UWORD)height;
-    if (width && height && ctx->v3d) {
+    if (width && height && ctx->nvidia.board) {
+        if (internalformat == GL_RGBA8_OES) {
+            rb->color = ogles2_texture_hidden(ctx, width, height, GL_RGBA, GL_UNSIGNED_BYTE);
+            ok = rb->color != NULL;
+        } else {
+            ok = allocateNvidiaPlane(&ctx->nvidia, width, height,
+                                     internalformat == GL_DEPTH_COMPONENT16 ? 2 : 4,
+                                     &rb->nvidia_depth_raw, &rb->nvidia_depth);
+        }
+    } else if (width && height && ctx->v3d) {
         if (is_color(internalformat)) {
             GLenum f = internalformat == GL_RGB565 || internalformat == GL_RGB8_OES ? GL_RGB : GL_RGBA;
             GLenum ty = internalformat == GL_RGBA4    ? GL_UNSIGNED_SHORT_4_4_4_4
@@ -875,7 +893,7 @@ static BOOL same_image(const struct OGLES2Attachment *a, const struct OGLES2Atta
            (a->type == GL_RENDERBUFFER ? a->rb == b->rb : a->tex == b->tex && a->level == b->level);
 }
 
-static GLenum status_of(struct OGLES2Framebuffer *fb)
+static GLenum status_of(struct OGLES2Context *ctx, struct OGLES2Framebuffer *fb)
 {
     const struct OGLES2Attachment *d = &fb->att[ATT_DEPTH], *s = &fb->att[ATT_STENCIL];
     UWORD w0 = 0, h0 = 0, w, h;
@@ -915,6 +933,17 @@ static GLenum status_of(struct OGLES2Framebuffer *fb)
      * packed one (D16 or a depth texture, and S8). */
     if (d->type != GL_NONE && s->type != GL_NONE && (packed(d) || packed(s)) && !same_image(d, s))
         return GL_FRAMEBUFFER_UNSUPPORTED;
+    if (ctx->nvidia.board) {
+        const struct OGLES2Attachment *color = &fb->att[ATT_COLOR];
+        struct OGLES2Texture *texture = color->type == GL_RENDERBUFFER ? color->rb->color : color->tex;
+        if (!texture || !ogles2_texture_nvidia_renderable(texture, color->face, color->level) ||
+            s->type != GL_NONE || (d->type != GL_NONE &&
+            (d->type != GL_RENDERBUFFER || !d->rb->nvidia_depth || d->rb->w != w0 || d->rb->h != h0)))
+            return GL_FRAMEBUFFER_UNSUPPORTED;
+        for (a = 1; a < OGLES2_MAX_DRAW_BUFFERS; a++)
+            if (fb->att[ATT_COLOR + a].type != GL_NONE)
+                return GL_FRAMEBUFFER_UNSUPPORTED;
+    }
     return GL_FRAMEBUFFER_COMPLETE;
 }
 
@@ -931,10 +960,31 @@ GLenum ogles2_glCheckFramebufferStatus(struct OGLES2Context *ctx, GLenum target)
 
 GLenum ogles2_fb_status(struct OGLES2Context *ctx)
 {
-    return ctx->draw_fb ? status_of(ctx->draw_fb) : GL_FRAMEBUFFER_COMPLETE;
+    return ctx->draw_fb ? status_of(ctx, ctx->draw_fb) : GL_FRAMEBUFFER_COMPLETE;
 }
 
 /* The fb_* fields: the default framebuffer's, or the bound object's. */
+struct NvidiaTarget *ogles2_nvidia_draw_target(struct OGLES2Context *ctx)
+{
+    struct OGLES2Framebuffer *fb = ctx->draw_fb;
+    if (!fb)
+        return &ctx->nvidia;
+    if (!ogles2_fb_ready(ctx))
+        return NULL;
+
+    const struct OGLES2Attachment *color = &fb->att[ATT_COLOR];
+    const struct OGLES2Attachment *depth = &fb->att[ATT_DEPTH];
+    struct OGLES2Texture *texture = color->type == GL_RENDERBUFFER ? color->rb->color : color->tex;
+    struct NvidiaTarget *target = ogles2_nvidia_texture_target(ctx, texture, color->face, color->level);
+    if (!target) {
+        ogles2_error(ctx, GL_OUT_OF_MEMORY);
+        return NULL;
+    }
+    target->render.depth = depth->type == GL_NONE ? NULL : depth->rb->nvidia_depth;
+    target->render.depth_bits = depth->type == GL_NONE ? 0 : depth->rb->format == GL_DEPTH_COMPONENT16 ? 16 : 32;
+    return target;
+}
+
 void ogles2_fb_update(struct OGLES2Context *ctx)
 {
     struct OGLES2Framebuffer *fb = ctx->draw_fb;
@@ -1006,7 +1056,7 @@ BOOL ogles2_fb_ready(struct OGLES2Context *ctx)
 {
     GLenum st;
     ogles2_fb_update(ctx);
-    if (!ctx->draw_fb || (st = status_of(ctx->draw_fb)) == GL_FRAMEBUFFER_COMPLETE)
+    if (!ctx->draw_fb || (st = status_of(ctx, ctx->draw_fb)) == GL_FRAMEBUFFER_COMPLETE)
         return TRUE;
     ogles2_error(ctx, GL_INVALID_FRAMEBUFFER_OPERATION);
     if (ctx->fbo && !ctx->fbo->warned_incomplete) {

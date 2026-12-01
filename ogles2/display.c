@@ -100,8 +100,16 @@ static int store_swap_for(ULONG pixfmt, int *rb_swap)
     return 0;
 }
 
-/* Probe the render bitmap once (lock, read, unlock): 4 bytes per pixel in a
- * layout the tile store can write. */
+static BOOL programmable_bitmap(struct BitMap *bitmap)
+{
+    struct NvidiaTarget target = {0};
+    enum NvidiaOwner owner = acquireNvidiaTarget(SysBase, bitmap, &target);
+    releaseNvidiaTarget(SysBase, &target);
+    return owner == NVIDIA_PROGRAMMABLE;
+}
+
+/* Probe the render bitmap once. V3D stores 32-bit BGRA or RGBA; a
+ * programmable NVIDIA board also supports its own RGB565PC bitmaps. */
 static BOOL probe_bitmap(struct OGLES2Display *d)
 {
     ULONG pixfmt = 0, bprow = 0, base = 0;
@@ -112,6 +120,10 @@ static BOOL probe_bitmap(struct OGLES2Display *d)
         return FALSE;
     }
     UnLockBitMap(lock);
+    if (pixfmt == PIXFMT_RGB16PC && bprow >= (ULONG)d->width * 2 && programmable_bitmap(d->bitmap)) {
+        d->rb_swap = 0;
+        return TRUE;
+    }
     if (bprow < (ULONG)d->width * 4 || !store_swap_for(pixfmt, &d->rb_swap)) {
         ogles2_log("display: render bitmap pixel format %ld, %ld bytes per row for width %ld: "
                    "needs 32-bit BGRA or RGBA", pixfmt, bprow, (ULONG)d->width);
@@ -155,7 +167,8 @@ static BOOL open_fullscreen(struct OGLES2Display *d, ULONG mode)
         ogles2_log("display: mode 0x%08lx is not an RTG mode", mode);
         return FALSE;
     }
-    if (!store_swap_for(GetCyberIDAttr(CYBRIDATTR_PIXFMT, mode), &d->rb_swap)) {
+    ULONG pixfmt = GetCyberIDAttr(CYBRIDATTR_PIXFMT, mode);
+    if (pixfmt != PIXFMT_RGB16PC && !store_swap_for(pixfmt, &d->rb_swap)) {
         ogles2_log("display: mode 0x%08lx has pixel format %ld, needs 32-bit BGRA or RGBA", mode,
                    GetCyberIDAttr(CYBRIDATTR_PIXFMT, mode));
         return FALSE;
@@ -167,11 +180,15 @@ static BOOL open_fullscreen(struct OGLES2Display *d, ULONG mode)
     /* PiStorm3D's depth ladder: 24 first (BGRA32 is 24 bits of colour), then
      * the mode's own report, then 32, retrying only on OSERR_TOODEEP. */
     depth = GetCyberIDAttr(CYBRIDATTR_DEPTH, mode);
-    tries[n++] = 24;
-    if (depth != 24)
+    if (pixfmt == PIXFMT_RGB16PC) {
         tries[n++] = depth;
-    if (depth != 32)
-        tries[n++] = 32;
+    } else {
+        tries[n++] = 24;
+        if (depth != 24)
+            tries[n++] = depth;
+        if (depth != 32)
+            tries[n++] = 32;
+    }
     for (i = 0; i < n; i++) {
         err = 0;
         d->screen = OpenScreenTags(0, SA_Depth, tries[i], SA_DisplayID, mode, SA_Width,
@@ -238,8 +255,10 @@ static BOOL window_is_screen(struct Window *w)
         w->BorderLeft || w->BorderTop || w->BorderRight || w->BorderBottom ||
         (w->Flags & (WFLG_GIMMEZEROZERO | WFLG_SUPER_BITMAP)) || w->RPort->BitMap != bm)
         return FALSE;
-    if (!GetCyberMapAttr(bm, CYBRMATTR_ISCYBERGFX) ||
-        !store_swap_for(GetCyberMapAttr(bm, CYBRMATTR_PIXFMT), &swap))
+    if (!GetCyberMapAttr(bm, CYBRMATTR_ISCYBERGFX))
+        return FALSE;
+    ULONG format = GetCyberMapAttr(bm, CYBRMATTR_PIXFMT);
+    if (!store_swap_for(format, &swap) && !(format == PIXFMT_RGB16PC && programmable_bitmap(bm)))
         return FALSE;
     if (GetVar((STRPTR) "OGLES2/WindowCopy", (STRPTR)var, sizeof(var), GVF_GLOBAL_ONLY) > 0 &&
         var[0] == '1')
@@ -256,6 +275,11 @@ static BOOL open_window_target(struct OGLES2Display *d, struct Window *w)
     if (window_is_screen(w)) {
         d->bitmap = d->screen->RastPort.BitMap; /* not ours: never freed */
         d->direct = TRUE;
+        return TRUE;
+    }
+    if (programmable_bitmap(d->screen->RastPort.BitMap)) {
+        d->bitmap = d->screen->RastPort.BitMap;
+        d->private_window = TRUE;
         return TRUE;
     }
     d->bitmap = alloc_render_bitmap(d->width, d->height, w->RPort->BitMap);
@@ -321,7 +345,7 @@ BOOL ogles2_display_set_bitmap(struct OGLES2Display *d, struct BitMap *bitmap)
 BOOL ogles2_display_set_window(struct OGLES2Display *d, struct Window *w)
 {
     struct OGLES2Display old = *d;
-    if (!w || !d->window || d->own_window || d->own_screen || !(d->own_bitmap || d->direct)) {
+    if (!w || !d->window || d->own_window || d->own_screen || !(d->private_window || d->own_bitmap || d->direct)) {
         ogles2_log("aglSetParams2: OGLES2_CCT_WINDOW: %s",
                    (ULONG)(w ? "the context was not created with OGLES2_CCT_WINDOW" : "no window"));
         return FALSE;
@@ -332,6 +356,7 @@ BOOL ogles2_display_set_window(struct OGLES2Display *d, struct Window *w)
     d->bitmap = 0;
     d->own_bitmap = FALSE;
     d->direct = FALSE;
+    d->private_window = FALSE;
     if (!open_window_target(d, w) || d->width < 1 || d->height < 1 || d->width > 4096 ||
         d->height > 4096 || !probe_bitmap(d)) {
         ogles2_log("aglSetParams2: window 0x%08lx (%ldx%ld) refused, the old one stays", (ULONG)w,
@@ -513,11 +538,13 @@ void ogles2_display_unlock(struct OGLES2Display *d)
     }
 }
 
-void ogles2_display_read(struct OGLES2Display *d, UWORD x, UWORD y, UWORD w, UWORD h, UBYTE *dst,
+BOOL ogles2_display_read(struct OGLES2Display *d, UWORD x, UWORD y, UWORD w, UWORD h, UBYTE *dst,
                          ULONG stride)
 {
     struct RastPort rp;
     UWORD r;
+    if (d->private_target)
+        return readNvidiaPixels(d->private_target, x, y, w, h, dst, stride);
     if ((d->own_screen || d->direct) && h && ogles2_display_lock(d)) {
         /* The rows y .. y+h-1, bottom-up: in memory from the top one. */
         ULONG len = d->bprow * h;
@@ -529,12 +556,19 @@ void ogles2_display_read(struct OGLES2Display *d, UWORD x, UWORD y, UWORD w, UWO
     for (r = 0; r < h; r++)
         ReadPixelArray(dst + r * stride, 0, 0, stride, &rp, x, (UWORD)(d->height - 1 - (y + r)), w, 1,
                        RECTFMT_RGBA);
+    return TRUE;
 }
 
 /* After the frame's render has finished and the bitmap is unlocked. */
 void ogles2_display_present(struct OGLES2Display *d)
 {
     struct Window *w = d->window;
+    if (w && d->private_window && d->private_target) {
+        if (d->vsync)
+            WaitTOF();
+        presentNvidiaWindow(d->private_target, w);
+        return;
+    }
     if (!w || !d->own_bitmap)
         return; /* fullscreen, and a window that is all of its screen, draw into
                  * the screen (with vsync, after the wait: frame.c); an

@@ -563,6 +563,12 @@ const void *ogles2_buffer_indices(struct OGLES2Context *ctx, ULONG offset, ULONG
  * from into the job's state buffer, as from a client array. NULL for a
  * GL_STATIC_DRAW buffer: draws read its kept GPU copies (ogles2_buffer_copy),
  * which would be made again, whole, after every change. */
+const UBYTE *ogles2_buffer_shadow(struct OGLES2Context *ctx, struct OGLES2Buffer *b)
+{
+    (void)ctx;
+    return b->data;
+}
+
 const UBYTE *ogles2_buffer_stream(const struct OGLES2Buffer *b)
 {
     return b->usage != GL_STATIC_DRAW ? b->data : 0;
