@@ -100,6 +100,15 @@ AmigaOS 4's library, is [`release/ogles2.doc`](release/ogles2.doc).
 
 ## Building from source
 
+With `amigadev/crosstools:m68k-amigaos`, run these commands from the repository root.
+The install includes the 68k library, client SDK and the release's Pi shader compiler.
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DM68K_CPU=custom -DM68K_FPU=custom -DM68K_CRT=custom -DCMAKE_INSTALL_PREFIX="$PWD/install"
+cmake --build build --parallel --target install
+```
+
 Everything builds on Linux (Ubuntu 24.04; on Windows inside WSL). The m68k toolchains, Mesa (for
 the shader compiler) and the host tools are set up by the scripts in
 [`dev/host-setup/`](dev/host-setup/README.md), pinned to the commits ogles2 was tested with.
