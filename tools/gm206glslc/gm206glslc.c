@@ -14,7 +14,7 @@
 #include <string.h>
 
 struct gl_shader_program *compileGm206Shaders(struct gl_context *ctx, unsigned version,
-                                             unsigned count, char **paths);
+    unsigned count, char **paths, const nir_shader_compiler_options *fragment_options);
 
 struct Stage {
     uint8_t* image;
@@ -113,23 +113,33 @@ static bool emit(nir_shader *nir, const struct gl_shader_program* program_data,
     in.target = 0x126;
     in.type = nir->info.stage;
     in.optLevel = 4;
-    in.io.auxCBSlot = 15;
+    /* Each stage's CB1 holds its own array of 32-bit TIC/TSC handles. */
+    in.io.auxCBSlot = 1;
     in.io.msInfoCBSlot = 15;
     in.assignSlots = nvc0_program_assign_varying_slots;
     in.bin.nir = nir;
     nir->options = nv50_ir_nir_shader_compiler_options(in.target, in.type);
     struct Stage* linked = &bundle->stages[stage];
-    if (nir->info.num_ssbos || nir->info.num_images || nir->info.num_textures || nir->info.num_ubos)
-        return report_error("image, sampler, or explicit buffer resources require an additional driver binding");
+    if (nir->info.num_ssbos || nir->info.num_images || nir->info.num_ubos)
+        return report_error("image or explicit buffer resources require an additional driver binding");
     unsigned slots = 0;
     nir_foreach_variable_with_modes(v, nir, nir_var_uniform) {
         v->data.driver_location = slots;
         if (v->data.location < 0 || (unsigned)v->data.location >= program_data->data->NumUniformStorage)
             return report_error("unmapped default uniform");
         const struct gl_uniform_storage* u = &program_data->data->UniformStorage[v->data.location];
+        bool sampler = u->type && u->type->gl_type == GL_SAMPLER_2D;
         if (u->builtin || u->hidden || u->block_index != -1 || !u->type ||
-            (!glsl_type_is_numeric(u->type) && !glsl_type_is_boolean(u->type)))
+            (!sampler && !glsl_type_is_numeric(u->type) && !glsl_type_is_boolean(u->type)))
             return report_error("unhandled uniform type");
+        unsigned count = u->array_elements ? u->array_elements : 1;
+        unsigned hardware = slots * 16;
+        if (sampler) {
+            hardware = u->opaque[nir->info.stage].index;
+            if (!u->opaque[nir->info.stage].active || count > 16 || hardware > 16 - count)
+                return report_error("invalid stage sampler binding");
+            v->data.binding = hardware;
+        }
         const char* name = u->name.string;
         char* canonical = NULL;
         size_t length = strlen(name);
@@ -140,15 +150,17 @@ static bool emit(nir_shader *nir, const struct gl_shader_program* program_data,
             memcpy(canonical+length,"[0]",4);
             name = canonical;
         }
-        bool recorded = symbol(bundle,name,2,u->type->gl_type,u->array_elements?u->array_elements:1,
-            u->remap_location,stage,slots*16);
+        bool recorded = symbol(bundle,name,sampler ? 3 : 2,u->type->gl_type,count,
+            u->remap_location,stage,hardware);
         free(canonical);
         if (!recorded) return false;
-        slots += uniform_slots(v->type, false);
+        if (!sampler)
+            slots += uniform_slots(v->type, false);
     }
     if (slots > 4096) return report_error("default uniforms exceed 64 KiB");
     linked->uniforms = 16*slots;
     nir->num_uniforms = slots;
+    NIR_PASS(_, nir, nir_lower_samplers);
     NIR_PASS(_, nir, nir_lower_io, nir_var_uniform, uniform_slots, (nir_lower_io_options)0);
     if (nir->options->lower_uniforms_to_ubo) {
         NIR_PASS(_, nir, nir_lower_uniforms_to_ubo, false, false);
@@ -166,8 +178,12 @@ static bool emit(nir_shader *nir, const struct gl_shader_program* program_data,
     }
     nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 
-    if (nv50_ir_generate_code(&in, &out) || !out.bin.code || !out.bin.codeSize)
-        return 0;
+    int codegen = nv50_ir_generate_code(&in, &out);
+    if (codegen || !out.bin.code || !out.bin.codeSize) {
+        fprintf(stdout, "gm206glslc: %s stage code generation failed (%d)\n",
+            stage ? "fragment" : "vertex", codegen);
+        return false;
+    }
     if (out.bin.tlsSpace || out.io.globalAccess || out.bin.relocData) {
         fprintf(stdout, "stage requests external storage or program relocation\n");
         return 0;
@@ -230,7 +246,13 @@ int main(int argc,char** argv)
 
     unsigned stages_to_compile = check ? 1 : 2;
     struct gl_context *ctx = (void *)(((uintptr_t)storage + align - 1) & ~(uintptr_t)(align - 1));
-    struct gl_shader_program *program = compileGm206Shaders(ctx, version, stages_to_compile, argv + 2);
+    /* Select native discard when GLSL is first translated to NIR. The standalone
+     * frontend keeps IO in variables until reflection and resource assignment. */
+    const nir_shader_compiler_options fragment_options = {
+        .discard_is_demote = nv50_ir_nir_shader_compiler_options(0x126, MESA_SHADER_FRAGMENT)->discard_is_demote
+    };
+    struct gl_shader_program *program = compileGm206Shaders(ctx, version, stages_to_compile, argv + 2,
+        &fragment_options);
     if (!program || program->NumShaders != stages_to_compile)
         return 10;
     for (unsigned i = 0; i < stages_to_compile; ++i) {
