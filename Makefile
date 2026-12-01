@@ -12,6 +12,7 @@ CC     := $(CROSS)gcc
 AR     := $(CROSS)ar
 STRIP  := $(CROSS)strip
 PYTHON ?= python3
+SFDC   ?= sfdc
 
 # -fbbb=...: bebbo's optimiser without "e" (eliminate dead assignments +
 # redundant loads), which deletes the fintrz of every float->integer
@@ -59,6 +60,12 @@ all: $(B)/fpcheck.ok $(B)/libv3dcore.a $(B)/ogles2.library $(B)/libogles2.a $(B)
 
 # ---- generated code (plan section 6.6). Re-run when the inputs or the set of
 # implemented ogles2_* functions change.
+$(B)/gen/ogles2/ogles2_vectors.h: sfd/ogles2_lib.sfd
+	@mkdir -p $(dir $@)
+	$(SFDC) --mode=functable --output $@ $<
+
+$(B)/obj/ogles2/library.o $(B)/fpcheck.ok: $(B)/gen/ogles2/ogles2_vectors.h
+
 $(GEN_STAMP): gen/gen_ogles2.py gen/api.txt gen/agl.txt gen/abi_order.txt gen/khronos/gl.xml $(LIB_SRC)
 	$(PYTHON) gen/gen_ogles2.py --out $(B)/gen --impl-dir ogles2
 	@touch $@

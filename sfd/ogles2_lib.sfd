@@ -1,0 +1,13 @@
+* 68k library vectors. GL functions are called through the returned dispatch table.
+==id $Id: ogles2_lib.sfd $
+==base _OGLES2Base
+==basetype struct Library *
+==libname ogles2.library
+==include <exec/types.h>
+==include <libraries/ogles2_dispatch.h>
+==bias 30
+==public
+const struct OGLES2Dispatch *OGLES2GetDispatchTableLVO(void) ()
+==private
+ULONG OGLES2PrivateLogFlushLVO(void) ()
+==end

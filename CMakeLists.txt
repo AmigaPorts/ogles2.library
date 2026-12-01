@@ -9,6 +9,24 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set(CMAKE_INSTALL_PREFIX "${PROJECT_SOURCE_DIR}/install" CACHE PATH "Install path" FORCE)
 endif()
 
+set(ogles2_sfd "${CMAKE_CURRENT_SOURCE_DIR}/sfd/ogles2_lib.sfd")
+set(sfd_dir "${CMAKE_CURRENT_BINARY_DIR}/sfd")
+file(MAKE_DIRECTORY "${sfd_dir}")
+add_custom_command(
+    OUTPUT
+        "${sfd_dir}/ogles2_vectors.h"
+        "${sfd_dir}/ogles2_lib.fd"
+        "${sfd_dir}/ogles2_lib.i"
+    COMMAND sfdc --mode=functable --output "${sfd_dir}/ogles2_vectors.h" "${ogles2_sfd}"
+    COMMAND sfdc --mode=fd --output "${sfd_dir}/ogles2_lib.fd" "${ogles2_sfd}"
+    COMMAND sfdc --mode=lvo --output "${sfd_dir}/ogles2_lib.i" "${ogles2_sfd}"
+    DEPENDS "${ogles2_sfd}"
+    VERBATIM
+)
+install(FILES "${ogles2_sfd}" DESTINATION SDK/sfd)
+install(FILES "${sfd_dir}/ogles2_lib.fd" DESTINATION SDK/fd)
+install(FILES "${sfd_dir}/ogles2_lib.i" DESTINATION SDK/include/lvo)
+
 set(ogles2_generated "${CMAKE_CURRENT_BINARY_DIR}/gen")
 set(ogles2_sources
     ogles2/library.c ogles2/log.c ogles2/context.c ogles2/device.c ogles2/runtime.c
@@ -45,10 +63,11 @@ target_compile_options(ogles2_v3dcore PRIVATE ${ogles2_cpu} -O2 -fno-strict-alia
     -fno-builtin-cos -fno-builtin-sin -finline-functions -save-temps=obj)
 
 add_executable(ogles2_resident ogles2/start.s ${ogles2_sources}
+    "${sfd_dir}/ogles2_vectors.h"
     "${ogles2_generated}/ogles2/dispatch_table.c" "${ogles2_generated}/ogles2/stubs.c")
 add_dependencies(ogles2_resident ogles2_generate)
 set_target_properties(ogles2_resident PROPERTIES OUTPUT_NAME "ogles2.library.debug")
-target_include_directories(ogles2_resident PRIVATE include ogles2 v3dcore/include v3dcore/hw
+target_include_directories(ogles2_resident PRIVATE "${sfd_dir}" include ogles2 v3dcore/include v3dcore/hw
     "${ogles2_generated}/include" "${ogles2_generated}/ogles2")
 target_compile_options(ogles2_resident PRIVATE ${ogles2_cpu} -O2 -fno-strict-aliasing
     "$<$<COMPILE_LANGUAGE:C>:-save-temps=obj>")
