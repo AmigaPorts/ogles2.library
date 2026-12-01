@@ -5,6 +5,12 @@
 gives 68k programs real OpenGL ES 2.0, with programmable shaders, drawn by the Pi's VideoCore
 GPU (Broadcom V3D 4.2) under [Emu68](https://github.com/michalsc/Emu68).
 
+**GeForce GTX 960.** The source build can also render to a Picasso96 window or
+framebuffer object using `nvidia.card` 1.3 and the 68k shader compiler
+`LIBS:gm206glslc`. Vertex and fragment shaders, uniforms and pixel readback
+work on this backend. Texture sampling is still in development.
+The conformance and performance figures below refer to the Pi.
+
 It is the same API that phones, browsers and game engines use, and the same library interface
 AmigaOS 4 has: GLES2 code from Linux, Android, the web or OS4 compiles and runs on the classic
 Amiga.
