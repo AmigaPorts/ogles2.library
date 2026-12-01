@@ -1,0 +1,23 @@
+name: AmigaOS build
+
+on: [push, pull_request]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: amigadev/crosstools:m68k-amigaos
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DM68K_CPU=custom -DM68K_FPU=custom -DM68K_CRT=custom
+          -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install"
+      - name: Build and verify the linked dispatch table
+        run: cmake --build build --parallel
+      - name: Install runtime and SDK
+        run: cmake --install build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ogles2-amigaos
+          path: install/

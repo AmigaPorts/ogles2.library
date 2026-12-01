@@ -70,7 +70,7 @@ static uint32_t mbox_recv(ULONG MailBox)
     return rsp & ~MBOX_CHANMASK;
 }
 
-static void mbox_send(ULONG MailBox, uint32_t* req)
+static void mbox_send(ULONG MailBox, v3d_u32* req)
 {
     while (MBOX_STATUS & MBOX_TX_FULL)
         NOP();
@@ -78,7 +78,7 @@ static void mbox_send(ULONG MailBox, uint32_t* req)
     MBOX_WRITE = LE32(((uint32_t)req & ~MBOX_CHANMASK) | MBOX_CHANNEL);
 }
 
-static int mbox_transaction(V3DDevice* device, uint32_t* req)
+static int mbox_transaction(V3DDevice* device, v3d_u32* req)
 {
     struct ExecBase* const SysBase = device->sysbase;
     ULONG len = LE32(*req) * 4;
@@ -97,7 +97,7 @@ static int mbox_transaction(V3DDevice* device, uint32_t* req)
 static unsigned qpu_enable(V3DDevice* device, unsigned enable)
 {
     int i=0;
-    uint32_t* p = device->mbreq;
+    v3d_u32* p = device->mbreq;
 
     p[i++] = 0; /* size */
     p[i++] = 0; /* process request */
@@ -118,7 +118,7 @@ static unsigned qpu_enable(V3DDevice* device, unsigned enable)
 static unsigned fwRev(V3DDevice* device)
 {
     int i=0;
-    uint32_t* p = device->mbreq;
+    v3d_u32* p = device->mbreq;
 
     p[i++] = 0;
     p[i++] = 0;
@@ -169,7 +169,7 @@ static void ZeroMem(void* d, ULONG sz)
 static unsigned mem_alloc(V3DDevice* device, unsigned size, unsigned align, unsigned flags)
 {
     int i=0;
-    uint32_t* p = device->mbreq;
+    v3d_u32* p = device->mbreq;
     p[i++] = 0;
     p[i++] = 0;
 
@@ -191,7 +191,7 @@ static unsigned mem_alloc(V3DDevice* device, unsigned size, unsigned align, unsi
 static unsigned mem_free(V3DDevice* device, unsigned handle)
 {
     int i=0;
-    uint32_t* p = device->mbreq;
+    v3d_u32* p = device->mbreq;
     p[i++] = 0;
     p[i++] = 0;
 
@@ -211,7 +211,7 @@ static unsigned mem_free(V3DDevice* device, unsigned handle)
 static unsigned mem_lock(V3DDevice* device, unsigned handle)
 {
     int i=0;
-    uint32_t* p = device->mbreq;
+    v3d_u32* p = device->mbreq;
     p[i++] = 0;
     p[i++] = 0;
     p[i++] = LE32(0x3000d);
@@ -230,7 +230,7 @@ static unsigned mem_lock(V3DDevice* device, unsigned handle)
 static unsigned mem_unlock(V3DDevice* device, unsigned handle)
 {
     int i=0;
-    uint32_t* p = device->mbreq;
+    v3d_u32* p = device->mbreq;
     p[i++] = 0;
     p[i++] = 0;
 

@@ -14,6 +14,7 @@ back) is an fintrz. Everything else is reported.
   usage: check_fpconv.py file.s [...]     exit status 1 if anything is found
 """
 import re, sys
+from pathlib import Path
 
 MOVE_OUT = re.compile(r"^\s*fmove\.([bwl])\s+(%?fp[0-7]),\s*(.+)$")
 WRITES_FP = re.compile(r"^\s*f[a-z]+(\.[a-z]+)?\s+.*,\s*(%?fp[0-7])\s*$")
@@ -45,7 +46,17 @@ def scan(path):
 
 def main():
     total = 0
-    for path in sys.argv[1:]:
+    sources = []
+    for argument in sys.argv[1:]:
+        path = Path(argument)
+        if path.is_dir():
+            assembly = sorted(path.rglob("*.s"))
+            if not assembly:
+                sys.exit("No compiler assembly in %s" % path)
+            sources.extend(assembly)
+        else:
+            sources.append(path)
+    for path in sources:
         for n, func, text in scan(path):
             print("%s:%d: %s: %s" % (path, n, func, text))
             total += 1

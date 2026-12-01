@@ -1,6 +1,6 @@
 /*
  * M0 smoke test: opens ogles2.library through libogles2.a, checks the
- * dispatch table, creates a context, calls a few real entries and one stub,
+ * dispatch table, creates a context, checks entry points and their errors,
  * looks entries up by name, and checks that open/close cycles leak nothing.
  *   usage: smoke [NOGPU]    (prints PASS/FAIL lines, returns 0 or 10)
  *          smoke GONE       (after Avail FLUSH: the library is no longer loaded)
@@ -79,8 +79,8 @@ static int session(int verbose)
 
         check(glGetString(0x1234) == 0 && glGetError() == GL_INVALID_ENUM,
               "bad glGetString name: NULL and GL_INVALID_ENUM");
-        glGenerateMipmap(GL_TEXTURE_2D); /* a stub until textures (M2) */
-        check(glGetError() == GL_INVALID_OPERATION, "stub sets GL_INVALID_OPERATION");
+        glGenerateMipmap(GL_NONE);
+        check(glGetError() == GL_INVALID_ENUM, "glGenerateMipmap rejects an invalid target");
         check(glGetError() == GL_NO_ERROR, "glGetError clears the error");
 
         get_error = (GLenum (*)(void))aglGetProcAddress("glGetError");
@@ -89,8 +89,8 @@ static int session(int verbose)
               "aglGetProcAddress first and last names");
         check(aglGetProcAddress("glNoSuchFunction") == 0, "aglGetProcAddress(unknown) = NULL");
         if (get_error) {
-            glGenerateMipmap(GL_TEXTURE_2D);
-            check(get_error() == GL_INVALID_OPERATION, "call through the context-free thunk");
+            glGenerateMipmap(GL_NONE);
+            check(get_error() == GL_INVALID_ENUM, "call through the context-free thunk");
         }
     }
 

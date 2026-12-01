@@ -16,3 +16,5 @@ tests/a1200/results/**/shots/
 tests/a1200/results/**/*.png
 tests/a1200/results/**/*.jpg
 tests/a1200/results/**/*.tga
+/cmake-build*/
+/install/
