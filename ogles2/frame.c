@@ -87,7 +87,11 @@ void ogles2_aglSwapBuffers(struct OGLES2Context *ctx)
 
 void ogles2_glFlush(struct OGLES2Context *ctx)
 {
-    if (has_surface(ctx))
+    if (!has_surface(ctx))
+        return;
+    if (nvidiaHasAsyncInterface(ctx->nvidia.card))
+        ogles2_nvidia_enqueue(ctx);
+    else
         ogles2_job_flush(ctx, FALSE);
 }
 

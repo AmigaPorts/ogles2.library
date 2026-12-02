@@ -78,6 +78,29 @@ static struct NvidiaStencilState stencilState(const struct OGLES2Context* ctx)
         .front_face = state->front_face, .enabled = ctx->fb_stencil_bits && (state->caps & OGLES2_CAP_STENCIL_TEST)};
 }
 
+BOOL ogles2_nvidia_enqueue(struct OGLES2Context *ctx)
+{
+    if (!ctx || enqueueNvidiaDraws(ctx->nvidia_batch))
+        return TRUE;
+    ogles2_error(ctx, GL_INVALID_OPERATION);
+    return FALSE;
+}
+
+BOOL ogles2_nvidia_finish_shared(struct OGLES2Context *ctx)
+{
+    if (!ctx)
+        return TRUE;
+
+    struct OGLES2Context *member = ctx->share ? ctx->share->first : ctx;
+    BOOL ok = TRUE;
+    while (member) {
+        if (!ogles2_nvidia_flush(member))
+            ok = FALSE;
+        member = member->share_next;
+    }
+    return ok;
+}
+
 BOOL ogles2_nvidia_flush(struct OGLES2Context *ctx)
 {
     if (!ctx || !ctx->nvidia_batch || flushNvidiaDraws(ctx->nvidia_batch))

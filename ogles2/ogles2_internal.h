@@ -675,6 +675,8 @@ struct OGLES2Texture *ogles2_texture_hidden(struct OGLES2Context *ctx, UWORD w, 
                                             GLenum format, GLenum type);
 void ogles2_texture_hidden_free(struct OGLES2Context *ctx, struct OGLES2Texture *t);
 /* fbo.c */
+BOOL ogles2_nvidia_enqueue(struct OGLES2Context *ctx);
+BOOL ogles2_nvidia_finish_shared(struct OGLES2Context *ctx);
 BOOL ogles2_nvidia_flush(struct OGLES2Context *ctx);
 struct NvidiaTarget *ogles2_nvidia_draw_target(struct OGLES2Context *ctx);
 GLenum ogles2_nvidia_sampler(struct OGLES2Context *, unsigned unit, struct NvidiaSampler2D *);

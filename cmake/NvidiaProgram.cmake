@@ -12,15 +12,15 @@ find_path(NVIDIA_SDK_INCLUDE_DIR nvidia/programmable.h DOC "nvidia.card programm
 find_library(NVIDIA_PROGRAM_LIBRARY nvidia_program HINTS "${NVIDIA_SDK_INCLUDE_DIR}/../lib")
 if(NVIDIA_SDK_INCLUDE_DIR AND NVIDIA_PROGRAM_LIBRARY)
     include(CheckStructHasMember)
-    function(check_nvidia_batch_sdk)
+    function(check_nvidia_async_sdk)
         set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
         set(CMAKE_REQUIRED_INCLUDES "${NVIDIA_SDK_INCLUDE_DIR}")
-        unset(NVIDIA_HAS_BATCH_DRAW CACHE)
-        check_struct_has_member("struct NvidiaProgramBatchDraw" index_count "nvidia/programmable.h"
-            NVIDIA_HAS_BATCH_DRAW LANGUAGE C)
+        unset(NVIDIA_HAS_BATCH_FENCE CACHE)
+        check_struct_has_member("struct NvidiaBatchFence" high "nvidia/programmable.h"
+            NVIDIA_HAS_BATCH_FENCE LANGUAGE C)
     endfunction()
-    check_nvidia_batch_sdk()
-    if(NVIDIA_HAS_BATCH_DRAW)
+    check_nvidia_async_sdk()
+    if(NVIDIA_HAS_BATCH_FENCE)
         add_library(ogles_nvidia_program STATIC IMPORTED GLOBAL)
         set_target_properties(ogles_nvidia_program PROPERTIES
             IMPORTED_LOCATION "${NVIDIA_PROGRAM_LIBRARY}"

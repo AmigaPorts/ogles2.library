@@ -23,6 +23,7 @@ struct NvidiaTarget {
     struct RenderInfo private_linear;
     ULONG chipset;
     ULONG format;
+    struct NvidiaBatchFence fence;
     BOOL dirty;
     BOOL sample_current; /* the linear sampler has the current FBO color contents */
     BOOL mip_current;    /* the corresponding level in the tiled sampler is current */

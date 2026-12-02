@@ -16,7 +16,7 @@
 void ogles2_error(struct OGLES2Context *ctx, GLenum error)
 {
     if (ctx && ctx->error == GL_NO_ERROR) {
-        if (ctx->nvidia_batch && !flushNvidiaDraws(ctx->nvidia_batch))
+        if (ctx->nvidia_batch && !enqueueNvidiaDraws(ctx->nvidia_batch))
             error = GL_INVALID_OPERATION;
         ctx->error = error;
     }
@@ -369,7 +369,7 @@ GLenum ogles2_glGetError(struct OGLES2Context *ctx)
     GLenum e;
     if (!ogles2_context_valid(ctx))
         return GL_NO_ERROR;
-    ogles2_nvidia_flush(ctx);
+    ogles2_nvidia_enqueue(ctx);
     e = ctx->error;
     ctx->error = GL_NO_ERROR;
     return e;

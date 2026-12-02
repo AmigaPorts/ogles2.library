@@ -111,8 +111,20 @@ void unlockNvidiaTarget(struct NvidiaTarget* target, LONG key)
         p96UnlockBitMap(target->bitmap, key);
 }
 
+static BOOL finishTarget(struct NvidiaTarget* target)
+{
+    if (!target->fence.board)
+        return TRUE;
+
+    LONG result = nvidiaWaitBatchFence(target->card, &target->fence);
+    target->fence.board = NULL;
+    return result == NVIDIA_FENCE_COMPLETE;
+}
+
 BOOL storeNvidiaTarget(struct NvidiaTarget* target)
 {
+    if (!finishTarget(target))
+        return FALSE;
     if (!target->dirty)
         return TRUE;
 
@@ -309,6 +321,7 @@ void presentNvidiaWindow(struct NvidiaTarget* target, struct Window* window)
 
 void releaseNvidiaTarget(struct ExecBase* SysBase, struct NvidiaTarget* target)
 {
+    finishTarget(target);
     if (target->allocation)
         target->board->FreeCardMem(target->board, target->allocation);
     if (target->p96)

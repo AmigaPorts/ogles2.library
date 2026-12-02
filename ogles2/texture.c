@@ -182,7 +182,7 @@ static void free_gpu(struct OGLES2Texture *t)
 static void free_levels(struct OGLES2Context *ctx, struct OGLES2Texture *t)
 {
     if (t->nvidia_sample || t->nvidia_mip.image || t->nvidia_images)
-        ogles2_nvidia_flush(ctx);
+        ogles2_nvidia_finish_shared(ctx);
     freeNvidiaSample(SysBase, &t->nvidia_sample);
     freeNvidiaMipSample(SysBase, &t->nvidia_mip);
     freeNvidiaImages(SysBase, &t->nvidia_images);
@@ -243,7 +243,7 @@ static BOOL before_change(struct OGLES2Context *ctx, struct OGLES2TexState *ts,
     V3DContext *v;
 
     if (t->nvidia_sample || t->nvidia_mip.image || t->nvidia_images)
-        ogles2_nvidia_flush(ctx);
+        ogles2_nvidia_finish_shared(ctx);
     freeNvidiaSample(SysBase, &t->nvidia_sample);
     freeNvidiaMipSample(SysBase, &t->nvidia_mip);
 
@@ -378,7 +378,7 @@ static void destroy(struct OGLES2Context *ctx, struct OGLES2TexState *ts, struct
     for (u = 0; u < 6; u++)
         t->f[u].rendered = 0; /* going: nothing to read back (SDL's render targets: 38 ms) */
     if (t->nvidia_images)
-        ogles2_nvidia_flush(ctx);
+        ogles2_nvidia_finish_shared(ctx);
     freeNvidiaImages(SysBase, &t->nvidia_images);
     before_change(ctx, ts, t); /* a queued draw must not read it; a job drawing into it rendered */
     free_levels(ctx, t);
@@ -1908,7 +1908,7 @@ static GLenum mipSampler(struct OGLES2Context *ctx, struct OGLES2Texture *t, int
     if (!nvidiaHasMipInterface(ctx->nvidia.card))
         return GL_INVALID_OPERATION;
     if (mip->image && (mip->board != ctx->nvidia.board || mip->first != first || mip->last != last) &&
-        !ogles2_nvidia_flush(ctx))
+        !ogles2_nvidia_finish_shared(ctx))
         return GL_INVALID_OPERATION;
     if (!prepareNvidiaMipSample(SysBase, &ctx->nvidia, mip, f->w[first], f->h[first], first, last))
         return GL_OUT_OF_MEMORY;
@@ -1925,7 +1925,7 @@ static GLenum mipSampler(struct OGLES2Context *ctx, struct OGLES2Texture *t, int
         struct NvidiaImage *image = findNvidiaImage(t->nvidia_images, 0, l);
         if ((mip->uploaded & bit) && (!image || image->target.mip_current))
             continue;
-        if (!stage && !ogles2_nvidia_flush(ctx)) {
+        if (!stage && !ogles2_nvidia_finish_shared(ctx)) {
             result = GL_INVALID_OPERATION;
             break;
         }
@@ -2023,7 +2023,7 @@ GLenum ogles2_nvidia_sampler(struct OGLES2Context *ctx, unsigned unit, struct Nv
     }
 
     if (t->nvidia_sample && (t->nvidia_sample->level != b || t->nvidia_sample->owner.board != ctx->nvidia.board)) {
-        if (!ogles2_nvidia_flush(ctx))
+        if (!ogles2_nvidia_finish_shared(ctx))
             return GL_INVALID_OPERATION;
         freeNvidiaSample(SysBase, &t->nvidia_sample);
     }
@@ -2035,7 +2035,7 @@ GLenum ogles2_nvidia_sampler(struct OGLES2Context *ctx, unsigned unit, struct Nv
     ULONG pitch = ((ULONG)w * 4 + 63) & ~63UL;
     UBYTE *dst = t->nvidia_sample->pixels;
     if (image && (upload || !image->target.sample_current)) {
-        if (!ogles2_nvidia_flush(ctx))
+        if (!ogles2_nvidia_finish_shared(ctx))
             return GL_INVALID_OPERATION;
         if (!readNvidiaImage(image, 0, 0, w, h, dst, pitch))
             return GL_INVALID_OPERATION;
