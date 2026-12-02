@@ -6,9 +6,10 @@ gives 68k programs real OpenGL ES 2.0, with programmable shaders, drawn by the P
 GPU (Broadcom V3D 4.2) under [Emu68](https://github.com/michalsc/Emu68).
 
 **GeForce GTX 960.** The source build can also render to a Picasso96 window or
-framebuffer object using `nvidia.card` 1.3 and the 68k shader compiler
-`LIBS:gm206glslc`. Vertex and fragment shaders, uniforms and pixel readback
-work on this backend. Texture sampling is still in development.
+framebuffer object. With `nvidia.card` 1.4 and `LIBS:gm206glslc` 1.1.0,
+vertex and fragment shaders can sample single-level RGBA8 textures, including
+textures drawn by an earlier pass. Uniforms, fragment discard and pixel readback
+are supported.
 The conformance and performance figures below refer to the Pi.
 
 It is the same API that phones, browsers and game engines use, and the same library interface
