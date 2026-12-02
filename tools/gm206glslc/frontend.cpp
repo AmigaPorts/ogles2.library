@@ -4,6 +4,7 @@
 #include "compiler/glsl/glsl_parser_extras.h"
 #include "main/mtypes.h"
 #include "pipe/p_screen.h"
+#include "nir_shader_compiler_options.h"
 #include "util/ralloc.h"
 #include <cstdio>
 #include <cstring>
@@ -33,7 +34,7 @@ static char *readSource(struct gl_shader_program *owner, const char *path)
  * Set the actual 68k frontend's advertised limits before compiling or
  * linking, also when the context accepts GLSL ES 3.10. */
 extern "C" struct gl_shader_program *compileGm206Shaders(struct gl_context *ctx, unsigned version,
-    unsigned count, char **paths, const struct nir_shader_compiler_options *fragment_options)
+    unsigned count, char **paths, const struct nir_shader_compiler_options *stage_options)
 {
     struct standalone_options opts = {};
     opts.glsl_version = version;
@@ -41,7 +42,8 @@ extern "C" struct gl_shader_program *compileGm206Shaders(struct gl_context *ctx,
     if (!program)
         return nullptr;
 
-    ctx->screen->nir_options[MESA_SHADER_FRAGMENT] = fragment_options;
+    ctx->screen->nir_options[MESA_SHADER_VERTEX] = &stage_options[0];
+    ctx->screen->nir_options[MESA_SHADER_FRAGMENT] = &stage_options[1];
     ctx->Version = version == 100 ? 20 : version / 10;
     ctx->Const.GLSLVersion = version;
     ctx->Const.MaxCombinedTextureImageUnits = version >= 310 ? 48 : 32;

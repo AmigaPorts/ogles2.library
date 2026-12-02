@@ -14,7 +14,7 @@
 #include <string.h>
 
 struct gl_shader_program *compileGm206Shaders(struct gl_context *ctx, unsigned version,
-    unsigned count, char **paths, const nir_shader_compiler_options *fragment_options);
+    unsigned count, char **paths, const nir_shader_compiler_options *stage_options);
 
 struct Stage {
     uint8_t* image;
@@ -185,7 +185,9 @@ static bool emit(nir_shader *nir, const struct gl_shader_program* program_data,
         return false;
     }
     if (out.bin.tlsSpace || out.io.globalAccess || out.bin.relocData) {
-        fprintf(stdout, "stage requests external storage or program relocation\n");
+        fprintf(stdout, "%s stage requires %u local bytes per thread, global access 0x%x, relocation %s\n",
+            stage ? "fragment" : "vertex", out.bin.tlsSpace, out.io.globalAccess,
+            out.bin.relocData ? "yes" : "no");
         return 0;
     }
     if (out.bin.fixupData)
@@ -246,13 +248,17 @@ int main(int argc,char** argv)
 
     unsigned stages_to_compile = check ? 1 : 2;
     struct gl_context *ctx = (void *)(((uintptr_t)storage + align - 1) & ~(uintptr_t)(align - 1));
-    /* Select native discard when GLSL is first translated to NIR. The standalone
-     * frontend keeps IO in variables until reflection and resource assignment. */
-    const nir_shader_compiler_options fragment_options = {
-        .discard_is_demote = nv50_ir_nir_shader_compiler_options(0x126, MESA_SHADER_FRAGMENT)->discard_is_demote
-    };
+    /* The linker needs the target's loop-unrolling limits while local arrays
+     * still have GLSL types. Keep stage IO in variables until reflection. */
+    const unsigned stages[] = {MESA_SHADER_VERTEX, MESA_SHADER_FRAGMENT};
+    nir_shader_compiler_options stage_options[2] = {0};
+    for (unsigned i = 0; i < 2; ++i) {
+        const nir_shader_compiler_options *target = nv50_ir_nir_shader_compiler_options(0x126, stages[i]);
+        stage_options[i].discard_is_demote = target->discard_is_demote;
+        stage_options[i].max_unroll_iterations = target->max_unroll_iterations;
+    }
     struct gl_shader_program *program = compileGm206Shaders(ctx, version, stages_to_compile, argv + 2,
-        &fragment_options);
+        stage_options);
     if (!program || program->NumShaders != stages_to_compile)
         return 10;
     for (unsigned i = 0; i < stages_to_compile; ++i) {
@@ -267,7 +273,6 @@ int main(int argc,char** argv)
         fprintf(stdout,"%s\n",program->data->InfoLog?program->data->InfoLog:"link failed");
         return 10;
     }
-    const unsigned stages[]={MESA_SHADER_VERTEX,MESA_SHADER_FRAGMENT};
     struct Bundle data={0};
     for(unsigned i=0;i<2;++i){
         struct gl_linked_shader* st=program->_LinkedShaders[stages[i]];
