@@ -12,7 +12,9 @@ struct NvidiaDrawBatch;
  * Enqueue submits captured work. Flush also waits for its last GPU fence.
  * The caller finishes every relevant context before mutating shared VRAM. */
 BOOL queueNvidiaDraw(struct NvidiaDrawBatch **batch, struct NvidiaTarget *target,
-    const struct NvidiaProgramBatchDraw *item, APTR storage, BOOL defer);
+    const struct NvidiaProgramBatchDraw *item, const struct NvidiaRasterState *raster, APTR storage, BOOL defer);
+BOOL queueNvidiaClear(struct NvidiaDrawBatch **batch, struct NvidiaTarget *target,
+    const struct G84RenderCommand *command, const struct NvidiaStencilState *stencil);
 BOOL enqueueNvidiaDraws(struct NvidiaDrawBatch *batch);
 BOOL getNvidiaDrawFence(const struct NvidiaDrawBatch *batch, struct NvidiaBatchFence *fence);
 BOOL flushNvidiaDraws(struct NvidiaDrawBatch *batch);

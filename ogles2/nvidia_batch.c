@@ -21,6 +21,7 @@ struct NvidiaDrawBatch {
     struct NvidiaBatchFence fence;
     ULONG count;
     struct NvidiaProgramBatchDraw items[NVIDIA_PROGRAM_BATCH_MAX];
+    struct NvidiaRasterState raster[NVIDIA_PROGRAM_BATCH_MAX];
     struct SavedDraw saved[NVIDIA_PROGRAM_BATCH_MAX];
 };
 
@@ -59,25 +60,48 @@ static BOOL legacyDraw(struct Library *card, const struct NvidiaProgramBatchDraw
     return ok;
 }
 
+/* Release the relocatable P96 validation surface while waiting for ring space. */
+static BOOL waitForQueueSpace(struct NvidiaTarget *target, LONG *key, const struct NvidiaBatchFence *fence)
+{
+    unlockNvidiaTarget(target, *key);
+    *key = 0;
+    if (nvidiaWaitBatchFence(target->card, fence) != NVIDIA_FENCE_COMPLETE)
+        return FALSE;
+
+    struct RenderInfo surface;
+    *key = lockNvidiaTarget(target, &surface);
+    return *key != 0;
+}
+
+static void recordFence(struct NvidiaDrawBatch *batch, struct NvidiaTarget *target,
+    const struct NvidiaBatchFence *fence)
+{
+    batch->card = target->card;
+    batch->fence = target->fence = *fence;
+}
+
 /* A rejected packet has not reached the GPU. Split in submission order, and
  * use the older single-draw vector for packets outside the batch footprint. */
 static BOOL submit(struct NvidiaDrawBatch *batch, struct NvidiaTarget *target,
-    const struct NvidiaProgramBatchDraw *items, ULONG count, LONG *key)
+    const struct NvidiaProgramBatchDraw *items, const struct NvidiaRasterState *raster, ULONG count, LONG *key)
 {
     struct Library *card = target->card;
-    if (batch && nvidiaHasAsyncInterface(card)) {
+    BOOL has_raster = nvidiaHasRasterInterface(card);
+    if (has_raster || (batch && nvidiaHasAsyncInterface(card))) {
         struct NvidiaStreamBatchDraw commands[NVIDIA_PROGRAM_BATCH_MAX];
+        const struct NvidiaRasterState *states[NVIDIA_PROGRAM_BATCH_MAX];
         for (ULONG i = 0; i < count; ++i) {
+            states[i] = &raster[i];
             commands[i].command = items[i];
             commands[i].inputs = NULL;
         }
 
-        for (;;) {
+        while (batch) {
             struct NvidiaBatchFence fence;
-            LONG queued = nvidiaQueueStreamBatch(card, commands, count, &fence);
+            LONG queued = has_raster ? nvidiaQueueRasterBatch(card, commands, count, states, &fence) :
+                nvidiaQueueStreamBatch(card, commands, count, &fence);
             if (queued == NVIDIA_QUEUE_ACCEPTED) {
-                batch->card = card;
-                batch->fence = target->fence = fence;
+                recordFence(batch, target, &fence);
                 return TRUE;
             }
             if (queued == NVIDIA_QUEUE_REJECTED)
@@ -85,22 +109,18 @@ static BOOL submit(struct NvidiaDrawBatch *batch, struct NvidiaTarget *target,
             if (queued != NVIDIA_QUEUE_BUSY)
                 return FALSE;
 
-            /* A P96 screen bitmap may move while the hardware queue drains.
-             * Reacquiring refreshes target->locked before revalidation. */
-            unlockNvidiaTarget(target, *key);
-            *key = 0;
-            if (nvidiaWaitBatchFence(card, &fence) != NVIDIA_FENCE_COMPLETE)
-                return FALSE;
-            struct RenderInfo surface;
-            *key = lockNvidiaTarget(target, &surface);
-            if (!*key)
+            if (!waitForQueueSpace(target, key, &fence))
                 return FALSE;
         }
+        /* A rejected singleton may exceed the async staging capacity.
+         * Use the synchronous raster entry so winding and culling survive. */
+        if (has_raster && count == 1)
+            return nvidiaQueueRasterBatch(card, commands, 1, states, NULL) == NVIDIA_BATCH_COMPLETE;
     }
 
     /* A singleton outside the async ring's footprint may still fit the
      * synchronous indexed entry, including a nonzero vertex ID base. */
-    if (!batch || !nvidiaHasAsyncInterface(card) || count == 1) {
+    if (!has_raster && (!batch || !nvidiaHasAsyncInterface(card) || count == 1)) {
         LONG result = nvidiaDrawProgramBatch(card, items, count);
         if (result != NVIDIA_BATCH_REJECTED)
             return result == NVIDIA_BATCH_COMPLETE;
@@ -110,10 +130,12 @@ static BOOL submit(struct NvidiaDrawBatch *batch, struct NvidiaTarget *target,
         return legacyDraw(card, items);
 
     ULONG left = count / 2;
-    return submit(batch, target, items, left, key) && submit(batch, target, items + left, count - left, key);
+    return submit(batch, target, items, raster, left, key) &&
+        submit(batch, target, items + left, raster + left, count - left, key);
 }
 
-static BOOL immediate(struct NvidiaDrawBatch *batch, struct NvidiaTarget *target, const struct NvidiaProgramBatchDraw *item)
+static BOOL immediate(struct NvidiaDrawBatch *batch, struct NvidiaTarget *target,
+    const struct NvidiaProgramBatchDraw *item, const struct NvidiaRasterState *raster)
 {
     struct RenderInfo surface;
     LONG key = lockNvidiaTarget(target, &surface);
@@ -125,7 +147,7 @@ static BOOL immediate(struct NvidiaDrawBatch *batch, struct NvidiaTarget *target
     state.target.surface = target->render.target.surface;
     draw.state = &state;
     single.draw = &draw;
-    BOOL ok = submit(batch, target, &single, 1, &key);
+    BOOL ok = submit(batch, target, &single, raster, 1, &key);
     if (key)
         unlockNvidiaTarget(target, key);
     return ok;
@@ -143,7 +165,7 @@ BOOL enqueueNvidiaDraws(struct NvidiaDrawBatch *batch)
     if (key) {
         for (ULONG i = 0; i < batch->count; ++i)
             batch->saved[i].state.target.surface = target->render.target.surface;
-        ok = submit(batch, target, batch->items, batch->count, &key);
+        ok = submit(batch, target, batch->items, batch->raster, batch->count, &key);
         if (key)
             unlockNvidiaTarget(target, key);
     }
@@ -180,8 +202,51 @@ BOOL flushNvidiaDraws(struct NvidiaDrawBatch *batch)
     return ok;
 }
 
+BOOL queueNvidiaClear(struct NvidiaDrawBatch **slot, struct NvidiaTarget *target,
+    const struct G84RenderCommand *command, const struct NvidiaStencilState *stencil)
+{
+    BOOL async = nvidiaHasQueuedClearInterface(target->card);
+    struct NvidiaDrawBatch *batch = *slot;
+    BOOL queued = async ? enqueueNvidiaDraws(batch) : flushNvidiaDraws(batch);
+    if (!queued)
+        return FALSE;
+
+    struct RenderInfo surface;
+    LONG key = lockNvidiaTarget(target, &surface);
+    if (!key)
+        return FALSE;
+
+    BOOL ok = TRUE;
+    if (command->clear_channels || command->clear_depth || (stencil && stencil->clear)) {
+        if (async && !batch) {
+            batch = AllocVec(sizeof(*batch), MEMF_PUBLIC | MEMF_CLEAR);
+            *slot = batch;
+        }
+
+        LONG result = NVIDIA_QUEUE_REJECTED;
+        if (async && batch) {
+            for (;;) {
+                struct NvidiaBatchFence fence;
+                result = nvidiaQueueClear(target->card, command, stencil, &fence);
+                if (result == NVIDIA_QUEUE_ACCEPTED)
+                    recordFence(batch, target, &fence);
+                if (result != NVIDIA_QUEUE_BUSY || !waitForQueueSpace(target, &key, &fence))
+                    break;
+            }
+        }
+
+        if (result == NVIDIA_QUEUE_REJECTED)
+            ok = stencil ? nvidiaRenderStencil(target->card, command, stencil) : nvidiaRender(target->card, command);
+        else
+            ok = result == NVIDIA_QUEUE_ACCEPTED;
+    }
+    if (key)
+        unlockNvidiaTarget(target, key);
+    return ok;
+}
+
 static BOOL saveDraw(struct NvidiaDrawBatch *batch, struct NvidiaTarget *target,
-    const struct NvidiaProgramBatchDraw *item, APTR storage)
+    const struct NvidiaProgramBatchDraw *item, const struct NvidiaRasterState *raster, APTR storage)
 {
     struct SavedDraw *saved = &batch->saved[batch->count];
     struct NvidiaProgramBatchDraw *copy = &batch->items[batch->count];
@@ -238,12 +303,13 @@ static BOOL saveDraw(struct NvidiaDrawBatch *batch, struct NvidiaTarget *target,
         copy->stencil = &saved->stencil;
     }
     batch->target = target;
+    batch->raster[batch->count] = *raster;
     ++batch->count;
     return TRUE;
 }
 
 BOOL queueNvidiaDraw(struct NvidiaDrawBatch **slot, struct NvidiaTarget *target,
-    const struct NvidiaProgramBatchDraw *item, APTR storage, BOOL defer)
+    const struct NvidiaProgramBatchDraw *item, const struct NvidiaRasterState *raster, APTR storage, BOOL defer)
 {
     struct NvidiaDrawBatch *batch = *slot;
     BOOL ok = TRUE;
@@ -255,12 +321,12 @@ BOOL queueNvidiaDraw(struct NvidiaDrawBatch **slot, struct NvidiaTarget *target,
             batch = AllocVec(sizeof(*batch), MEMF_PUBLIC | MEMF_CLEAR);
             *slot = batch;
         }
-        if (defer && batch && saveDraw(batch, target, item, storage))
+        if (defer && batch && saveDraw(batch, target, item, raster, storage))
             return batch->count < NVIDIA_PROGRAM_BATCH_MAX || enqueueNvidiaDraws(batch);
     }
 
     if (ok)
-        ok = enqueueNvidiaDraws(batch) && immediate(batch, target, item);
+        ok = enqueueNvidiaDraws(batch) && immediate(batch, target, item, raster);
     if (storage)
         FreeVec(storage);
     return ok;

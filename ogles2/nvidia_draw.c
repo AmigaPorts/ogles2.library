@@ -116,14 +116,9 @@ void ogles2_nvidia_clear(struct OGLES2Context* ctx, GLbitfield mask, const GLflo
         ogles2_error(ctx, GL_INVALID_FRAMEBUFFER_OPERATION);
         return;
     }
-    if (!mask || !ogles2_nvidia_flush(ctx))
+    if (!mask)
         return;
-    struct RenderInfo surface;
-    LONG key = lockNvidiaTarget(target, &surface);
-    if (!key) {
-        ogles2_error(ctx, GL_INVALID_OPERATION);
-        return;
-    }
+
     targetState(ctx, target);
     struct G84RenderCommand command = {.state = &target->render,
         .operation = NVIDIA_RENDER_CLEAR,
@@ -135,19 +130,16 @@ void ogles2_nvidia_clear(struct OGLES2Context* ctx, GLbitfield mask, const GLflo
     struct NvidiaStencilState stencil = stencilState(ctx);
     stencil.clear = (mask & GL_STENCIL_BUFFER_BIT) && ctx->fb_stencil_bits && stencil.front.write_mask;
     stencil.clear_value = (UBYTE)clear_stencil;
-    if (command.clear_channels || command.clear_depth || stencil.clear) {
-        BOOL ok = target->render.depth_bits == 24 ? nvidiaRenderStencil(target->card, &command, &stencil) :
-            nvidiaRender(target->card, &command);
-        if (ok) {
-            if (command.clear_channels) {
-                target->dirty = TRUE;
-                target->sample_current = FALSE;
-                target->mip_current = FALSE;
-            }
-        } else
-            ogles2_error(ctx, GL_INVALID_OPERATION);
+    if (!queueNvidiaClear(&ctx->nvidia_batch, target, &command,
+            target->render.depth_bits == 24 ? &stencil : NULL)) {
+        ogles2_error(ctx, GL_INVALID_OPERATION);
+        return;
     }
-    unlockNvidiaTarget(target, key);
+    if (command.clear_channels) {
+        target->dirty = TRUE;
+        target->sample_current = FALSE;
+        target->mip_current = FALSE;
+    }
 }
 
 static unsigned componentBytes(GLenum type)
@@ -521,7 +513,9 @@ void ogles2_nvidia_draw(struct OGLES2Context* ctx, struct OGLES2Program* p, GLen
             .samplers = samplers.vertex_count || samplers.fragment_count ? &samplers : NULL,
             .stencil = target->render.depth_bits == 24 ? &stencil : NULL,
             .indices = packed_indices, .index_count = rows ? count : 0};
-        ok = queueNvidiaDraw(&ctx->nvidia_batch, target, &command, vertices, !ctx->share_lock);
+        const struct NvidiaRasterState raster = {.size = sizeof(raster), .front_face = ctx->state.front_face,
+            .cull_face = ctx->state.caps & OGLES2_CAP_CULL_FACE ? ctx->state.cull_face_mode : 0};
+        ok = queueNvidiaDraw(&ctx->nvidia_batch, target, &command, &raster, vertices, !ctx->share_lock);
         if (ok) {
             target->dirty = TRUE;
             target->sample_current = FALSE;

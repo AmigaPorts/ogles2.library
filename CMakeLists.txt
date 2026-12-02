@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.14)
-project(ogles2.library VERSION 1.3 LANGUAGES C ASM)
+project(ogles2.library VERSION 1.3.4 LANGUAGES C ASM)
 
 set(CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(CPM-init)
@@ -109,7 +109,9 @@ if(OGLES2_BUILD_TESTS)
     add_executable(ogles2_abi_probe tests/abi_probe/abi_probe.c)
     add_executable(ogles2_smoke tests/smoke/smoke.c)
     add_executable(ogles2_async tests/async/async.c)
-    foreach(target ogles2_abi_layout ogles2_abi_probe ogles2_smoke ogles2_async)
+    add_executable(ogles2_clear tests/clear/clear.c)
+    add_executable(ogles2_raster tests/raster/raster.c)
+    foreach(target ogles2_abi_layout ogles2_abi_probe ogles2_smoke ogles2_async ogles2_clear ogles2_raster)
         target_compile_options(${target} PRIVATE ${ogles2_cpu})
         target_link_options(${target} PRIVATE ${ogles2_cpu})
         target_link_libraries(${target} PRIVATE ogles2_client)

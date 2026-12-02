@@ -10,6 +10,8 @@ and framebuffer objects. Use `nvidia.card` 1.6 and `LIBS:gm206glslc` 1.2.0
 for programmable rendering with 24-bit depth and two-sided 8-bit stencil.
 RGBA8 textures support mipmaps, trilinear filtering and sampling a previous
 pass’s output. Uniforms, fragment discard and pixel readback are supported.
+Release 1.3.4 queues clears with `nvidia.card` 1.10. Version 1.11 of the driver also supports
+face culling, front-face winding and two-sided stencil across queued draws.
 The conformance and performance figures below refer to the Pi.
 
 It is the same API that phones, browsers and game engines use, and the same library interface
