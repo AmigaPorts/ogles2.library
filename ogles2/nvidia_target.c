@@ -374,6 +374,40 @@ static BOOL transferImage(struct NvidiaTarget* target, unsigned x, unsigned y, u
     return ok;
 }
 
+void freeNvidiaMipSample(struct ExecBase* SysBase, struct NvidiaMipSample* mip)
+{
+    if (!mip->card && !mip->p96)
+        return;
+    if (mip->image)
+        nvidiaDeleteMipImage(mip->card, mip->image);
+    if (mip->p96)
+        CloseLibrary(mip->p96);
+    if (mip->card)
+        CloseLibrary(mip->card);
+    *mip = (struct NvidiaMipSample){0};
+}
+
+BOOL prepareNvidiaMipSample(struct ExecBase* SysBase, const struct NvidiaTarget* target, struct NvidiaMipSample* mip,
+    UWORD width, UWORD height, UWORD first, UWORD last)
+{
+    if (mip->image && mip->board == target->board && mip->first == first && mip->last == last)
+        return TRUE;
+
+    freeNvidiaMipSample(SysBase, mip);
+    mip->card = OpenLibrary("nvidia.card", 1);
+    mip->p96 = OpenLibrary("Picasso96API.library", 2);
+    if (mip->card == target->card && mip->p96 == target->p96)
+        mip->image = nvidiaCreateMipImage(mip->card, target->board, width, height, last - first + 1);
+    if (!mip->image) {
+        freeNvidiaMipSample(SysBase, mip);
+        return FALSE;
+    }
+    mip->board = target->board;
+    mip->first = first;
+    mip->last = last;
+    return TRUE;
+}
+
 struct NvidiaSample* newNvidiaSample(struct ExecBase* SysBase, const struct NvidiaTarget* board, UWORD width,
     UWORD height, UWORD level)
 {
@@ -409,6 +443,7 @@ BOOL writeNvidiaPixels(
     struct NvidiaTarget* target, unsigned x, unsigned y, unsigned width, unsigned rows, const UBYTE* rgba, ULONG stride)
 {
     target->sample_current = FALSE;
+    target->mip_current = FALSE;
     return storeNvidiaTarget(target) && transferImage(target, x, y, width, rows, (UBYTE*)rgba, stride, TRUE);
 }
 

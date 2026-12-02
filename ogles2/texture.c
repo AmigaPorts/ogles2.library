@@ -58,6 +58,7 @@ struct OGLES2Face
 struct OGLES2Texture
 {
     struct NvidiaSample *nvidia_sample;
+    struct NvidiaMipSample nvidia_mip;
     struct NvidiaImage *nvidia_images;   /* lazily allocated for attached color levels */
     GLuint name;
     GLenum target;                  /* 0 until first bound */
@@ -181,6 +182,7 @@ static void free_gpu(struct OGLES2Texture *t)
 static void free_levels(struct OGLES2Texture *t)
 {
     freeNvidiaSample(SysBase, &t->nvidia_sample);
+    freeNvidiaMipSample(SysBase, &t->nvidia_mip);
     freeNvidiaImages(SysBase, &t->nvidia_images);
     int k, l;
     for (k = 0; k < 6; k++) {
@@ -239,6 +241,7 @@ static BOOL before_change(struct OGLES2Context *ctx, struct OGLES2TexState *ts,
     V3DContext *v;
 
     freeNvidiaSample(SysBase, &t->nvidia_sample);
+    freeNvidiaMipSample(SysBase, &t->nvidia_mip);
 
     if (t->nvidia_images) {
         for (struct NvidiaImage *img = t->nvidia_images; img; img = img->next) {
@@ -1889,6 +1892,61 @@ static BOOL read_half(struct OGLES2Texture *t, int k, int l, int x, int y, int w
     return TRUE;
 }
 
+/* Keep the tiled image across draws. A single pitch-linear staging allocation
+ * serves every pending level; the card completes each upload before reuse. */
+static GLenum mipSampler(struct OGLES2Context *ctx, struct OGLES2Texture *t, int first, int last,
+                         struct NvidiaSampler2D *sampler)
+{
+    struct OGLES2Face *f = &t->f[0];
+    struct NvidiaMipSample *mip = &t->nvidia_mip;
+    if (!nvidiaHasMipInterface(ctx->nvidia.card))
+        return GL_INVALID_OPERATION;
+    if (!prepareNvidiaMipSample(SysBase, &ctx->nvidia, mip, f->w[first], f->h[first], first, last))
+        return GL_OUT_OF_MEMORY;
+
+    sampler->rgba = mip->image->rgba;
+    sampler->pitch = mip->image->pitch;
+    if (!t->nvidia_images && mip->uploaded == (1UL << (last - first + 1)) - 1)
+        return GL_NO_ERROR;
+
+    APTR allocation = NULL, stage = NULL;
+    GLenum result = GL_NO_ERROR;
+    for (int l = first; l <= last; ++l) {
+        ULONG bit = 1UL << (l - first);
+        struct NvidiaImage *image = findNvidiaImage(t->nvidia_images, 0, l);
+        if ((mip->uploaded & bit) && (!image || image->target.mip_current))
+            continue;
+        UWORD w = f->w[l], h = f->h[l];
+        ULONG pitch = ((ULONG)w * 4 + 63) & ~63UL;
+        if (!stage && !allocateNvidiaPlane(&ctx->nvidia, w, h, 4, &allocation, &stage)) {
+            result = GL_OUT_OF_MEMORY;
+            break;
+        }
+        if (image) {
+            if (!readNvidiaImage(image, 0, 0, w, h, stage, pitch)) {
+                result = GL_INVALID_OPERATION;
+                break;
+            }
+        } else if (f->shadow[l]) {
+            for (unsigned y = 0; y < h; ++y)
+                CopyMem(f->shadow[l] + (ULONG)y * w * 4, (UBYTE *)stage + (ULONG)y * pitch, (ULONG)w * 4);
+        } else {
+            result = GL_INVALID_OPERATION;
+            break;
+        }
+        if (!nvidiaUploadMipLevel(mip->card, mip->image, l - first, stage, pitch)) {
+            result = GL_INVALID_OPERATION;
+            break;
+        }
+        mip->uploaded |= bit;
+        if (image)
+            image->target.mip_current = TRUE;
+    }
+    if (allocation)
+        freeNvidiaPlane(&ctx->nvidia, allocation);
+    return result;
+}
+
 /* A pitch-linear RGBA8 sampler in board memory. Ordinary texture images
  * remain there until redefinition. A rendered attachment refreshes the
  * snapshot only after its color changes. */
@@ -1933,13 +1991,16 @@ GLenum ogles2_nvidia_sampler(struct OGLES2Context *ctx, unsigned unit, struct Nv
         min = mag = GL_NEAREST;
         wrap_s = wrap_t = GL_CLAMP_TO_EDGE;
     } else {
-        /* v1.4 supplies one RGBA8 image per slot. Never substitute its
-         * base texels for the levels of a complete mipmapped image. */
-        if (e != b || level_class(f, b) != CLASS_RGBA8 || !f->shadow[b] ||
+        if (level_class(f, b) != CLASS_RGBA8 || !f->shadow[b] ||
             (wrap_s != GL_REPEAT && wrap_s != GL_MIRRORED_REPEAT && wrap_s != GL_CLAMP_TO_EDGE) ||
             (wrap_t != GL_REPEAT && wrap_t != GL_MIRRORED_REPEAT && wrap_t != GL_CLAMP_TO_EDGE) ||
             t->max_aniso > 1.0f || t->lod_bias != 0.0f || t->min_lod != -1000.0f || t->max_lod != 1000.0f)
             return GL_INVALID_OPERATION;
+        if (b != e) {
+            *sampler = (struct NvidiaSampler2D){.width = f->w[b], .height = f->h[b],
+                .wrap_s = wrap_s, .wrap_t = wrap_t, .min_filter = min, .mag_filter = mag};
+            return mipSampler(ctx, t, b, e, sampler);
+        }
         if (mipmapped(min))
             min = min == GL_NEAREST_MIPMAP_NEAREST || min == GL_NEAREST_MIPMAP_LINEAR ? GL_NEAREST : GL_LINEAR;
         w = f->w[b];

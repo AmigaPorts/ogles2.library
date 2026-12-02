@@ -111,6 +111,7 @@ void ogles2_nvidia_clear(struct OGLES2Context* ctx, GLbitfield mask, const GLflo
             if (command.clear_channels) {
                 target->dirty = TRUE;
                 target->sample_current = FALSE;
+                target->mip_current = FALSE;
             }
         } else
             ogles2_error(ctx, GL_INVALID_OPERATION);
@@ -330,6 +331,7 @@ void ogles2_nvidia_draw(struct OGLES2Context* ctx, struct OGLES2Program* p, GLen
         if (ok) {
             target->dirty = TRUE;
             target->sample_current = FALSE;
+            target->mip_current = FALSE;
         }
     }
     if (key)

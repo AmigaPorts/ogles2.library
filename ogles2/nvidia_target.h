@@ -24,7 +24,8 @@ struct NvidiaTarget {
     ULONG chipset;
     ULONG format;
     BOOL dirty;
-    BOOL sample_current; /* the sampler has the current FBO color contents */
+    BOOL sample_current; /* the linear sampler has the current FBO color contents */
+    BOOL mip_current;    /* the corresponding level in the tiled sampler is current */
 };
 
 /* A known NVIDIA board with no programmable interface must not fall through
@@ -49,6 +50,17 @@ void unlockNvidiaTarget(struct NvidiaTarget*, LONG lock);
 BOOL allocateNvidiaPlane(
     const struct NvidiaTarget*, UWORD width, UWORD height, unsigned bytes, APTR* raw, APTR* aligned);
 void freeNvidiaPlane(const struct NvidiaTarget*, APTR raw);
+
+struct NvidiaMipSample {
+    struct Library *card, *p96;
+    struct BoardInfo* board;
+    const struct NvidiaMipImage* image;
+    ULONG uploaded;
+    UWORD first, last;
+};
+void freeNvidiaMipSample(struct ExecBase*, struct NvidiaMipSample*);
+BOOL prepareNvidiaMipSample(struct ExecBase*, const struct NvidiaTarget*, struct NvidiaMipSample*,
+    UWORD width, UWORD height, UWORD first, UWORD last);
 
 struct NvidiaSample {
     struct NvidiaTarget owner;

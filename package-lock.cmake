@@ -14,7 +14,7 @@ CPMDeclarePackage(CMakeAmigaCommon
 # Programmable GTX 960 SDK used by the 68k frontend
 CPMDeclarePackage(NvidiaProgramSDK
   NAME NvidiaProgramSDK
-  GIT_TAG 36d4f15336bf8753ab3e18175d817f0a8f6e5fb4
+  GIT_TAG 5f0bdf1e9158e2e2473dcd8f0ea190dfe3fa2eb9
   GITHUB_REPOSITORY AmigaPorts/nvidia.card
   DOWNLOAD_ONLY YES
 )
