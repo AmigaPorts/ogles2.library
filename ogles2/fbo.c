@@ -619,7 +619,8 @@ void ogles2_glRenderbufferStorage(struct OGLES2Context *ctx, GLenum target, GLen
         ogles2_error(ctx, GL_INVALID_OPERATION);
         return;
     }
-    if (ctx->nvidia.board && internalformat != GL_RGBA8_OES && internalformat != GL_DEPTH_COMPONENT16) {
+    if (ctx->nvidia.board && internalformat != GL_RGBA8_OES && internalformat != GL_DEPTH_COMPONENT16 &&
+         (internalformat != GL_DEPTH24_STENCIL8_OES || !nvidiaHasStencilInterface(ctx->nvidia.card))) {
         ogles2_error(ctx, GL_INVALID_OPERATION);
         return;
     }
@@ -937,7 +938,9 @@ static GLenum status_of(struct OGLES2Context *ctx, struct OGLES2Framebuffer *fb)
         const struct OGLES2Attachment *color = &fb->att[ATT_COLOR];
         struct OGLES2Texture *texture = color->type == GL_RENDERBUFFER ? color->rb->color : color->tex;
         if (!texture || !ogles2_texture_nvidia_renderable(texture, color->face, color->level) ||
-            s->type != GL_NONE || (d->type != GL_NONE &&
+            (s->type != GL_NONE && (s->type != GL_RENDERBUFFER || !s->rb->nvidia_depth ||
+             s->rb->format != GL_DEPTH24_STENCIL8_OES || s->rb->w != w0 || s->rb->h != h0)) ||
+            (d->type != GL_NONE &&
             (d->type != GL_RENDERBUFFER || !d->rb->nvidia_depth || d->rb->w != w0 || d->rb->h != h0)))
             return GL_FRAMEBUFFER_UNSUPPORTED;
         for (a = 1; a < OGLES2_MAX_DRAW_BUFFERS; a++)
@@ -980,8 +983,10 @@ struct NvidiaTarget *ogles2_nvidia_draw_target(struct OGLES2Context *ctx)
         ogles2_error(ctx, GL_OUT_OF_MEMORY);
         return NULL;
     }
-    target->render.depth = depth->type == GL_NONE ? NULL : depth->rb->nvidia_depth;
-    target->render.depth_bits = depth->type == GL_NONE ? 0 : depth->rb->format == GL_DEPTH_COMPONENT16 ? 16 : 32;
+    const struct OGLES2Attachment *zs = depth->type != GL_NONE ? depth : &fb->att[ATT_STENCIL];
+    target->render.depth = zs->type == GL_NONE ? NULL : zs->rb->nvidia_depth;
+    target->render.depth_bits = zs->type == GL_NONE ? 0 : zs->rb->format == GL_DEPTH_COMPONENT16 ? 16 :
+        zs->rb->format == GL_DEPTH24_STENCIL8_OES ? 24 : 32;
     return target;
 }
 

@@ -171,7 +171,8 @@ void freeNvidiaPlane(const struct NvidiaTarget* target, APTR raw)
 BOOL resizeNvidiaTarget(struct NvidiaTarget* target, struct BitMap* bitmap, UWORD width, UWORD height, UBYTE depth_bits)
 {
     if (!bitmap || !target->board || target->render.target.surface || !width || width > 4096 || !height ||
-        height > 4096 || (depth_bits != 0 && depth_bits != 16 && depth_bits != 32))
+        height > 4096 || (depth_bits != 0 && depth_bits != 16 && depth_bits != 32 &&
+            (depth_bits != 24 || !nvidiaHasStencilInterface(target->card))))
         return FALSE;
 
     struct Library* P96Base = target->p96;
@@ -197,7 +198,7 @@ BOOL resizeNvidiaTarget(struct NvidiaTarget* target, struct BitMap* bitmap, UWOR
     if (!storeNvidiaTarget(target))
         return FALSE;
     ULONG color_size = planeSize(width, height, format == RGBFB_R5G6B5PC ? 2 : 4);
-    ULONG depth_size = depth_bits ? planeSize(width, height, depth_bits / 8) : 0;
+    ULONG depth_size = depth_bits ? planeSize(width, height, depth_bits == 16 ? 2 : 4) : 0;
     struct BoardInfo* board = target->board;
     struct G84RenderState state = target->render;
     APTR memory;
@@ -244,7 +245,8 @@ BOOL resizeNvidiaTarget(struct NvidiaTarget* target, struct BitMap* bitmap, UWOR
 static BOOL resizePrivate(struct NvidiaTarget* target, UWORD width, UWORD height, UBYTE depth_bits, RGBFTYPE format)
 {
     if (!target->board || target->render.target.surface || !width || width > 4096 || !height || height > 4096 ||
-        (depth_bits != 0 && depth_bits != 16 && depth_bits != 32) ||
+        (depth_bits != 0 && depth_bits != 16 && depth_bits != 32 &&
+            (depth_bits != 24 || !nvidiaHasStencilInterface(target->card))) ||
         (format != RGBFB_R5G6B5PC && format != RGBFB_B8G8R8A8))
         return FALSE;
 
@@ -256,7 +258,7 @@ static BOOL resizePrivate(struct NvidiaTarget* target, UWORD width, UWORD height
 
     unsigned cpp = format == RGBFB_R5G6B5PC ? 2 : 4;
     ULONG color_size = planeSize(width, height, cpp);
-    ULONG depth_size = depth_bits ? planeSize(width, height, depth_bits / 8) : 0;
+    ULONG depth_size = depth_bits ? planeSize(width, height, depth_bits == 16 ? 2 : 4) : 0;
     APTR memory, color;
     if (!allocatePlanes(target->board, 2 * color_size + depth_size, &memory, &color))
         return FALSE;

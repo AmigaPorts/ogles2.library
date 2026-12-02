@@ -42,7 +42,7 @@ static void targetState(struct OGLES2Context* ctx, struct NvidiaTarget* target)
         t->translate[2] += t->scale[2];
     }
 
-    r->depth_func = r->depth && (s->caps & OGLES2_CAP_DEPTH_TEST) ? s->depth_func : 0;
+    r->depth_func = ctx->fb_depth_bits && r->depth && (s->caps & OGLES2_CAP_DEPTH_TEST) ? s->depth_func : 0;
     r->depth_write = r->depth_func && s->depth_mask;
     r->blend = (s->caps & OGLES2_CAP_BLEND) != 0;
     r->src_rgb = s->blend_src_rgb;
@@ -62,7 +62,23 @@ static void targetState(struct OGLES2Context* ctx, struct NvidiaTarget* target)
     }
 }
 
-void ogles2_nvidia_clear(struct OGLES2Context* ctx, GLbitfield mask, const GLfloat color[4], GLfloat depth)
+static struct NvidiaStencilFace stencilFace(const struct OGLES2State* state, unsigned face)
+{
+    GLint ref = state->stencil_ref[face];
+    return (struct NvidiaStencilFace){.function = state->stencil_func[face],
+        .stencil_fail = state->stencil_fail[face], .depth_fail = state->stencil_zfail[face],
+        .pass = state->stencil_zpass[face], .reference = ref < 0 ? 0 : ref > 255 ? 255 : ref,
+        .read_mask = state->stencil_value_mask[face], .write_mask = state->stencil_write_mask[face]};
+}
+
+static struct NvidiaStencilState stencilState(const struct OGLES2Context* ctx)
+{
+    const struct OGLES2State* state = &ctx->state;
+    return (struct NvidiaStencilState){.front = stencilFace(state, 0), .back = stencilFace(state, 1),
+        .front_face = state->front_face, .enabled = ctx->fb_stencil_bits && (state->caps & OGLES2_CAP_STENCIL_TEST)};
+}
+
+void ogles2_nvidia_clear(struct OGLES2Context* ctx, GLbitfield mask, const GLfloat color[4], GLfloat depth, GLint clear_stencil)
 {
     struct NvidiaTarget* target = ogles2_nvidia_draw_target(ctx);
     if (!target) {
@@ -81,12 +97,17 @@ void ogles2_nvidia_clear(struct OGLES2Context* ctx, GLbitfield mask, const GLflo
     struct G84RenderCommand command = {.state = &target->render,
         .operation = NVIDIA_RENDER_CLEAR,
         .clear_channels = mask & GL_COLOR_BUFFER_BIT ? target->render.color_mask : 0,
-        .clear_depth = (mask & GL_DEPTH_BUFFER_BIT) && target->render.depth && ctx->state.depth_mask,
+        .clear_depth = (mask & GL_DEPTH_BUFFER_BIT) && ctx->fb_depth_bits && target->render.depth && ctx->state.depth_mask,
         .depth_value = depth};
     for (unsigned k = 0; k < 4; ++k)
         command.color_value[k] = color[k];
-    if (command.clear_channels || command.clear_depth) {
-        if (nvidiaRender(target->card, &command)) {
+    struct NvidiaStencilState stencil = stencilState(ctx);
+    stencil.clear = (mask & GL_STENCIL_BUFFER_BIT) && ctx->fb_stencil_bits && stencil.front.write_mask;
+    stencil.clear_value = (UBYTE)clear_stencil;
+    if (command.clear_channels || command.clear_depth || stencil.clear) {
+        BOOL ok = target->render.depth_bits == 24 ? nvidiaRenderStencil(target->card, &command, &stencil) :
+            nvidiaRender(target->card, &command);
+        if (ok) {
             if (command.clear_channels) {
                 target->dirty = TRUE;
                 target->sample_current = FALSE;
@@ -295,8 +316,17 @@ void ogles2_nvidia_draw(struct OGLES2Context* ctx, struct OGLES2Program* p, GLen
             .fragment_uniforms = p->cbuf[1],
             .vertex_uniform_bytes = p->image->cbuf_words[0] * 4UL,
             .fragment_uniform_bytes = p->image->cbuf_words[1] * 4UL};
-        if (ok)
-            ok = samplers.vertex_count || samplers.fragment_count ? nvidiaDrawSampledProgram(target->card, &draw, &samplers) : nvidiaDrawProgram(target->card, &draw);
+        if (ok) {
+            const struct NvidiaProgramSamplers* sampled = samplers.vertex_count || samplers.fragment_count ?
+                &samplers : NULL;
+            if (target->render.depth_bits == 24) {
+                struct NvidiaStencilState stencil = stencilState(ctx);
+                ok = nvidiaDrawStencilProgram(target->card, &draw, sampled, &stencil);
+            } else {
+                ok = sampled ? nvidiaDrawSampledProgram(target->card, &draw, sampled) :
+                    nvidiaDrawProgram(target->card, &draw);
+            }
+        }
         if (ok) {
             target->dirty = TRUE;
             target->sample_current = FALSE;

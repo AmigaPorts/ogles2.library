@@ -221,7 +221,7 @@ void ogles2_glClear(struct OGLES2Context *ctx, GLbitfield mask)
     }
     if (ctx->nvidia.board) {
         if (ogles2_fb_ready(ctx))
-            ogles2_nvidia_clear(ctx, mask, ctx->state.clear_color, ctx->state.clear_depth);
+            ogles2_nvidia_clear(ctx, mask, ctx->state.clear_color, ctx->state.clear_depth, ctx->state.clear_stencil);
         return;
     }
     if (!ctx->v3d || !mask || !ogles2_fb_ready(ctx))

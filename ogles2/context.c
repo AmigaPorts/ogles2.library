@@ -161,7 +161,7 @@ struct OGLES2Context *ogles2_aglCreateContext2(ULONG *errcode, struct TagItem *t
             goto fail_ctx;
         }
         if (owner == NVIDIA_PROGRAMMABLE) {
-            if (stencil || ctx->msaa) {
+            if (ctx->msaa || (stencil && !nvidiaHasStencilInterface(ctx->nvidia.card))) {
                 why = OGLES2_CCE_UNSUPPORTED;
                 goto fail_ctx;
             }
