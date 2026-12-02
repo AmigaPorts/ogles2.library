@@ -235,6 +235,8 @@ static void unlink_program(struct OGLES2Context *ctx, struct OGLES2Program *p)
     p->nsamplers = 0xff;
     if (p->image && p->image->nvidia_program) {
         struct NvidiaLinkedProgram *linked = (struct NvidiaLinkedProgram *)p->image;
+        if (ctx)
+            ogles2_nvidia_flush(ctx);
         nvidiaDeleteProgram(linked->card, linked->image.nvidia_program);
         FreeVec(linked);
     }
@@ -1296,6 +1298,8 @@ static void linkNvidiaProgram(struct OGLES2Context *ctx, struct OGLES2Program *p
         return;
     }
     if (!bind_image(p, &linked->image)) {
+        if (ctx)
+            ogles2_nvidia_flush(ctx);
         nvidiaDeleteProgram(linked->card, linked->image.nvidia_program);
         FreeVec(linked);
         unlink_program(ctx, p);

@@ -156,6 +156,7 @@ static struct OGLES2Renderbuffer *rb_by_name(struct OGLES2FboState *fs, GLuint n
 static void rb_free_storage(struct OGLES2Context *ctx, struct OGLES2Renderbuffer *rb)
 {
     if (rb->nvidia_depth_raw) {
+        ogles2_nvidia_flush(ctx);
         freeNvidiaPlane(&ctx->nvidia, rb->nvidia_depth_raw);
         rb->nvidia_depth_raw = rb->nvidia_depth = NULL;
     }
@@ -1237,6 +1238,8 @@ void ogles2_fbo_rendered(struct OGLES2Context *ctx, struct OGLES2Framebuffer *fb
 BOOL ogles2_fbo_read(struct OGLES2Context *ctx, int x, int y, int w, int h, UBYTE *rgba, ULONG stride)
 {
     const struct OGLES2Attachment *c = &ctx->draw_fb->att[ATT_COLOR];
+    if (!ogles2_nvidia_flush(ctx))
+        return FALSE;
     if (c->type == GL_TEXTURE)
         return ogles2_texture_read(c->tex, c->face, c->level, x, y, w, h, rgba, stride);
     if (c->type == GL_RENDERBUFFER && c->rb->color) {

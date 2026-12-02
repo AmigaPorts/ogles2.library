@@ -4,7 +4,7 @@
  * ogles2.library internals shared by the library's own files.
  */
 #include <exec/types.h>
-#include "nvidia_target.h"
+#include "nvidia_batch.h"
 #include <exec/libraries.h>
 #include <exec/semaphores.h>
 #include <dos/dos.h>
@@ -32,6 +32,7 @@ struct OGLES2Library
     BPTR segList;
     struct SignalSemaphore lock; /* library-wide state: context list, log */
     struct SignalSemaphore compiler_lock; /* starting the shader compiler (compiler.c) */
+    struct OGLES2Context *nvidia_current;     /* contexts bound by tasks using the batch interface */
     ULONG contexts;                       /* with a GPU, in every program */
     /* Under `lock`: */
     ULONG serial;                         /* the last job serial handed out (job.c): unique across contexts */
@@ -455,6 +456,9 @@ struct OGLES2Context
     struct OGLES2State state;
     struct OGLES2Display display;   /* zeroed for a state-only (test) context */
     struct V3DContext *v3d;         /* Pi GPU pools and control lists */
+    struct NvidiaDrawBatch *nvidia_batch;
+    struct Task *nvidia_task;
+    struct OGLES2Context *nvidia_next;
     struct NvidiaTarget nvidia;     /* active only when this board owns the drawable */
     UBYTE depth_bits, stencil_bits; /* of the default framebuffer */
     UBYTE depth_format;             /* OGLES2_DEPTH_*: the tile buffer's depth type */
@@ -671,6 +675,7 @@ struct OGLES2Texture *ogles2_texture_hidden(struct OGLES2Context *ctx, UWORD w, 
                                             GLenum format, GLenum type);
 void ogles2_texture_hidden_free(struct OGLES2Context *ctx, struct OGLES2Texture *t);
 /* fbo.c */
+BOOL ogles2_nvidia_flush(struct OGLES2Context *ctx);
 struct NvidiaTarget *ogles2_nvidia_draw_target(struct OGLES2Context *ctx);
 GLenum ogles2_nvidia_sampler(struct OGLES2Context *, unsigned unit, struct NvidiaSampler2D *);
 BOOL ogles2_texture_nvidia_renderable(struct OGLES2Texture *, unsigned face, unsigned level);

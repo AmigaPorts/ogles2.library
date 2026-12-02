@@ -37,7 +37,7 @@ V3D_OBJ   := $(V3D_SRC:%=$(B)/obj/v3dcore/%.o)
 V3D_HDR   := $(wildcard v3dcore/include/*.h v3dcore/hw/*.h)
 
 GEN_STAMP := $(B)/gen/.stamp
-LIB_SRC   := ogles2/library.c ogles2/log.c ogles2/context.c ogles2/nvidia_target.c ogles2/nvidia_draw.c ogles2/nvidia_compiler.c ogles2/device.c ogles2/runtime.c \
+LIB_SRC   := ogles2/library.c ogles2/log.c ogles2/context.c ogles2/nvidia_target.c ogles2/nvidia_batch.c ogles2/nvidia_draw.c ogles2/nvidia_compiler.c ogles2/device.c ogles2/runtime.c \
              ogles2/state.c ogles2/display.c ogles2/job.c ogles2/frame.c ogles2/program.c \
              ogles2/draw.c ogles2/v3dp.c ogles2/blake3.c ogles2/texture.c \
              ogles2/buffer.c ogles2/compiler.c ogles2/etc1.c ogles2/fbo.c ogles2/copy.c ogles2/share.c \
@@ -91,6 +91,7 @@ $(B)/libv3dcore.a: $(V3D_OBJ)
 	$(AR) rcs $@ $^
 
 # ---- library
+$(B)/obj/ogles2/runtime.o: private CFLAGS += -ffreestanding
 $(V3D_USERS:%=$(B)/obj/ogles2/%.o): $(B)/obj/ogles2/%.o: ogles2/%.c ogles2/ogles2_internal.h $(V3D_HDR) $(GEN_STAMP) Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(INC) -Iv3dcore/include -Iv3dcore/hw -c $< -o $@

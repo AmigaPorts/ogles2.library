@@ -18,7 +18,7 @@ target_include_directories(ogles2 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include 
 
 set(ogles2_generated "${CMAKE_CURRENT_BINARY_DIR}/gen")
 set(ogles2_sources
-    ogles2/library.c ogles2/log.c ogles2/context.c ogles2/nvidia_target.c ogles2/nvidia_draw.c ogles2/nvidia_compiler.c ogles2/device.c ogles2/runtime.c
+    ogles2/library.c ogles2/log.c ogles2/context.c ogles2/nvidia_target.c ogles2/nvidia_batch.c ogles2/nvidia_draw.c ogles2/nvidia_compiler.c ogles2/device.c ogles2/runtime.c
     ogles2/state.c ogles2/display.c ogles2/job.c ogles2/frame.c ogles2/program.c
     ogles2/draw.c ogles2/v3dp.c ogles2/blake3.c ogles2/texture.c ogles2/buffer.c
     ogles2/compiler.c ogles2/etc1.c ogles2/fbo.c ogles2/copy.c ogles2/share.c ogles2/debug.c
@@ -54,6 +54,8 @@ target_compile_options(ogles2_v3dcore PRIVATE ${ogles2_cpu} -O2 -fno-strict-alia
 
 add_executable(ogles2_resident ogles2/start.s ${ogles2_sources}
     "${ogles2_generated}/ogles2/dispatch_table.c" "${ogles2_generated}/ogles2/stubs.c")
+# Compile the resident memory primitives without generating recursive libc calls.
+set_source_files_properties(ogles2/runtime.c PROPERTIES COMPILE_OPTIONS -ffreestanding)
 add_dependencies(ogles2_resident ogles2_generate ogles2)
 set_target_properties(ogles2_resident PROPERTIES OUTPUT_NAME "ogles2.library.debug")
 target_include_directories(ogles2_resident PRIVATE include ogles2 v3dcore/include v3dcore/hw
