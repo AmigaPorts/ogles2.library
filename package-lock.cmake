@@ -27,3 +27,10 @@ CPMDeclarePackage(GM206Compiler
   URL_HASH SHA256=54aabd598327f48616b2a5eda766eeb02d6c1fd6150fa71ab7a9d392e8c8d9cc
   DOWNLOAD_ONLY YES
 )
+
+# Shared Picasso96 provider ABI
+CPMDeclarePackage(rtg3d.library
+  GIT_TAG d8006816d7fa4473330575786729dd342226fd6a
+  GITHUB_REPOSITORY AmigaPorts/rtg3d.library
+  EXCLUDE_FROM_ALL YES
+)

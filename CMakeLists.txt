@@ -5,6 +5,10 @@ project(ogles2.library VERSION 1.3.4 LANGUAGES C ASM)
 set(CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(CPM-init)
 
+if(NOT TARGET rtg3d)
+    CPMGetPackage(rtg3d.library)
+endif()
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 include(NvidiaProgram)
 option(OGLES2_BUILD_TESTS "Build AmigaOS ABI and smoke tests" ON)
@@ -64,7 +68,7 @@ target_compile_options(ogles2_resident PRIVATE ${ogles2_cpu} -O2 -fno-strict-ali
     "$<$<COMPILE_LANGUAGE:C>:-save-temps=obj>")
 target_link_options(ogles2_resident PRIVATE ${ogles2_cpu} -nostdlib -nostartfiles -nodefaultlibs
     "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/ogles2.library.map")
-target_link_libraries(ogles2_resident PRIVATE ogles2 ogles2_v3dcore ogles_nvidia_program gcc)
+target_link_libraries(ogles2_resident PRIVATE rtg3d ogles2 ogles2_v3dcore ogles_nvidia_program gcc)
 
 set(ogles2_binary "${CMAKE_CURRENT_BINARY_DIR}/Libs/ogles2.library")
 add_custom_command(OUTPUT "${ogles2_binary}"
