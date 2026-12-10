@@ -808,7 +808,7 @@ static BOOL any_overflow(V3DContext *v)
 BOOL ogles2_job_flush(struct OGLES2Context *ctx, BOOL frame_end)
 {
     if (ctx->nvidia.board) {
-        if (storeNvidiaTarget(&ctx->nvidia))
+        if (ogles2_nvidia_flush(ctx) && storeNvidiaTarget(&ctx->nvidia))
             return TRUE;
         ogles2_error(ctx, GL_INVALID_OPERATION);
         return FALSE;

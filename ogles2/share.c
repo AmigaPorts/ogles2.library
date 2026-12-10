@@ -43,6 +43,10 @@ BOOL ogles2_share_join(struct OGLES2Context *ctx, struct OGLES2Context *with)
     if (with) {
         sh = with->share;
         ObtainSemaphore(&sh->lock); /* the members' calls walk the member list */
+        if (!ogles2_nvidia_flush(with)) {
+            ReleaseSemaphore(&sh->lock);
+            return FALSE;
+        }
         ctx->share = sh;
         ctx->share_next = sh->first;
         sh->first = ctx;

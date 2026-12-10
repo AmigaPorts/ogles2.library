@@ -83,6 +83,10 @@ def main():
            str(frontend_object) if arg == obj else arg for arg in cmd]
     subprocess.run(cmd, check=True, cwd=build)
 
+    worker_object = output / "worker.o"
+    subprocess.run([replay.GCC16 + "gcc", *replay.TARGET, "-std=gnu11", "-O2",
+                    "-c", HERE / "worker.c", "-o", worker_object], check=True)
+
     archives = []
     for target in sorted({path.parent for path in objects}):
         archive = output / target.name.removesuffix(".p")
@@ -101,7 +105,7 @@ def main():
         compat.append(obj)
 
     subprocess.run([compiler, *replay.TARGET, *replay.TARGET_CXX, "-o", output / "gm206glslc",
-                    main_object, frontend_object, *compat, "-Wl,--start-group", *archives, "-Wl,--end-group",
+                    main_object, frontend_object, worker_object, *compat, "-Wl,--start-group", *archives, "-Wl,--end-group",
                     "-lstdc++", "-lpthread", "-latomic", "-lm"], check=True)
 
 

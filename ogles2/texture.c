@@ -179,8 +179,10 @@ static void free_gpu(struct OGLES2Texture *t)
     t->st_own = FALSE;
 }
 
-static void free_levels(struct OGLES2Texture *t)
+static void free_levels(struct OGLES2Context *ctx, struct OGLES2Texture *t)
 {
+    if (t->nvidia_sample || t->nvidia_mip.image || t->nvidia_images)
+        ogles2_nvidia_flush(ctx);
     freeNvidiaSample(SysBase, &t->nvidia_sample);
     freeNvidiaMipSample(SysBase, &t->nvidia_mip);
     freeNvidiaImages(SysBase, &t->nvidia_images);
@@ -207,7 +209,7 @@ void ogles2_textures_free(struct OGLES2Context *ctx)
     if (sh && sh->members == 1) {
         for (i = 1; i < sh->ntex; i++)
             if (sh->tex[i]) {
-                free_levels(sh->tex[i]);
+                free_levels(ctx, sh->tex[i]);
                 FreeVec(sh->tex[i]);
             }
         if (sh->tex)
@@ -218,10 +220,10 @@ void ogles2_textures_free(struct OGLES2Context *ctx)
     }
     if (!ts)
         return;
-    free_levels(&ts->default2d);
-    free_levels(&ts->defaultcube);
-    free_levels(&ts->defaultrect);
-    free_levels(&ts->fallback);
+    free_levels(ctx, &ts->default2d);
+    free_levels(ctx, &ts->defaultcube);
+    free_levels(ctx, &ts->defaultrect);
+    free_levels(ctx, &ts->fallback);
     ogles2_texture_hidden_free(ctx, ts->scratch);
     FreeVec(ts);
     ctx->tex = 0;
@@ -240,6 +242,8 @@ static BOOL before_change(struct OGLES2Context *ctx, struct OGLES2TexState *ts,
     struct OGLES2Context *m, *user;
     V3DContext *v;
 
+    if (t->nvidia_sample || t->nvidia_mip.image || t->nvidia_images)
+        ogles2_nvidia_flush(ctx);
     freeNvidiaSample(SysBase, &t->nvidia_sample);
     freeNvidiaMipSample(SysBase, &t->nvidia_mip);
 
@@ -373,9 +377,11 @@ static void destroy(struct OGLES2Context *ctx, struct OGLES2TexState *ts, struct
     int u;
     for (u = 0; u < 6; u++)
         t->f[u].rendered = 0; /* going: nothing to read back (SDL's render targets: 38 ms) */
+    if (t->nvidia_images)
+        ogles2_nvidia_flush(ctx);
     freeNvidiaImages(SysBase, &t->nvidia_images);
     before_change(ctx, ts, t); /* a queued draw must not read it; a job drawing into it rendered */
-    free_levels(t);
+    free_levels(ctx, t);
     FreeVec(t);
 }
 
@@ -440,7 +446,7 @@ void ogles2_texture_detach(struct OGLES2Context *ctx, struct OGLES2Texture *t, B
     if (t->fbo_refs || !t->orphan)
         return;
     if (now || !(ts = ts_get(ctx))) {
-        free_levels(t);
+        free_levels(ctx, t);
         FreeVec(t);
         return;
     }
@@ -1901,6 +1907,9 @@ static GLenum mipSampler(struct OGLES2Context *ctx, struct OGLES2Texture *t, int
     struct NvidiaMipSample *mip = &t->nvidia_mip;
     if (!nvidiaHasMipInterface(ctx->nvidia.card))
         return GL_INVALID_OPERATION;
+    if (mip->image && (mip->board != ctx->nvidia.board || mip->first != first || mip->last != last) &&
+        !ogles2_nvidia_flush(ctx))
+        return GL_INVALID_OPERATION;
     if (!prepareNvidiaMipSample(SysBase, &ctx->nvidia, mip, f->w[first], f->h[first], first, last))
         return GL_OUT_OF_MEMORY;
 
@@ -1916,6 +1925,10 @@ static GLenum mipSampler(struct OGLES2Context *ctx, struct OGLES2Texture *t, int
         struct NvidiaImage *image = findNvidiaImage(t->nvidia_images, 0, l);
         if ((mip->uploaded & bit) && (!image || image->target.mip_current))
             continue;
+        if (!stage && !ogles2_nvidia_flush(ctx)) {
+            result = GL_INVALID_OPERATION;
+            break;
+        }
         UWORD w = f->w[l], h = f->h[l];
         ULONG pitch = ((ULONG)w * 4 + 63) & ~63UL;
         if (!stage && !allocateNvidiaPlane(&ctx->nvidia, w, h, 4, &allocation, &stage)) {
@@ -2009,8 +2022,11 @@ GLenum ogles2_nvidia_sampler(struct OGLES2Context *ctx, unsigned unit, struct Nv
         image = findNvidiaImage(t->nvidia_images, 0, b);
     }
 
-    if (t->nvidia_sample && (t->nvidia_sample->level != b || t->nvidia_sample->owner.board != ctx->nvidia.board))
+    if (t->nvidia_sample && (t->nvidia_sample->level != b || t->nvidia_sample->owner.board != ctx->nvidia.board)) {
+        if (!ogles2_nvidia_flush(ctx))
+            return GL_INVALID_OPERATION;
         freeNvidiaSample(SysBase, &t->nvidia_sample);
+    }
 
     BOOL upload = !t->nvidia_sample;
     if (upload && !(t->nvidia_sample = newNvidiaSample(SysBase, &ctx->nvidia, w, h, b)))
@@ -2019,6 +2035,8 @@ GLenum ogles2_nvidia_sampler(struct OGLES2Context *ctx, unsigned unit, struct Nv
     ULONG pitch = ((ULONG)w * 4 + 63) & ~63UL;
     UBYTE *dst = t->nvidia_sample->pixels;
     if (image && (upload || !image->target.sample_current)) {
+        if (!ogles2_nvidia_flush(ctx))
+            return GL_INVALID_OPERATION;
         if (!readNvidiaImage(image, 0, 0, w, h, dst, pitch))
             return GL_INVALID_OPERATION;
         image->target.sample_current = TRUE;
@@ -2110,7 +2128,7 @@ void ogles2_texture_hidden_free(struct OGLES2Context *ctx, struct OGLES2Texture 
     if (!t)
         return;
     t->f[0].rendered = 0;
-    free_levels(t);
+    free_levels(ctx, t);
     FreeVec(t);
 }
 

@@ -21,7 +21,7 @@ struct Stage {
     uint32_t size, regs, uniforms;
 };
 struct Symbol {
-    const char* name;
+    char* name;
     uint32_t kind, type, count, location, hardware[2];
 };
 struct Bundle {
@@ -178,35 +178,43 @@ static bool emit(nir_shader *nir, const struct gl_shader_program* program_data,
     }
     nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 
+    bool ok = false;
     int codegen = nv50_ir_generate_code(&in, &out);
     if (codegen || !out.bin.code || !out.bin.codeSize) {
         fprintf(stdout, "gm206glslc: %s stage code generation failed (%d)\n",
             stage ? "fragment" : "vertex", codegen);
-        return false;
+        goto done;
     }
     if (out.bin.tlsSpace || out.io.globalAccess || out.bin.relocData) {
         fprintf(stdout, "%s stage requires %u local bytes per thread, global access 0x%x, relocation %s\n",
             stage ? "fragment" : "vertex", out.bin.tlsSpace, out.io.globalAccess,
             out.bin.relocData ? "yes" : "no");
-        return 0;
+        goto done;
     }
     if (out.bin.fixupData)
         nv50_ir_apply_fixups(out.bin.fixupData, out.bin.code, false, false, 0, false);
     int status = in.type == MESA_SHADER_VERTEX ?
         nvc0_vp_gen_header(&program, &out) : nvc0_fp_gen_header(&program, &out);
     if (status)
-        return 0;
+        goto done;
 
     linked->regs = MAX2(4, out.bin.maxGPR+1);
     linked->size = 80+out.bin.codeSize;
     linked->image = malloc(linked->size);
-    if (!linked->image) return false;
+    if (!linked->image)
+        goto done;
     for(unsigned i=0;i<linked->size/4;++i){
         uint32_t w=i<20?program.hdr[i]:out.bin.code[i-20];
         linked->image[4*i]=w; linked->image[4*i+1]=w>>8;
         linked->image[4*i+2]=w>>16; linked->image[4*i+3]=w>>24;
     }
-    return true;
+    ok = true;
+
+done:
+    free(out.bin.code);
+    free(out.bin.fixupData);
+    free(out.bin.relocData);
+    return ok;
 }
 
 static bool apply_bindings(struct gl_shader_program* prog,const char* path)
@@ -226,7 +234,7 @@ static bool apply_bindings(struct gl_shader_program* prog,const char* path)
     fclose(f);
     return ok || report_error("invalid attribute binding");
 }
-int main(int argc,char** argv)
+int gm206CompileJob(int argc, char **argv)
 {
     bool check = argc == 3 && !strncmp(argv[1], "CHECK", 5);
     bool link = argc == 6 && !strncmp(argv[1], "ES", 2);
@@ -259,29 +267,50 @@ int main(int argc,char** argv)
     }
     struct gl_shader_program *program = compileGm206Shaders(ctx, version, stages_to_compile, argv + 2,
         stage_options);
+    int result = 10;
+    struct Bundle data = {0};
     if (!program || program->NumShaders != stages_to_compile)
-        return 10;
+        goto done;
     for (unsigned i = 0; i < stages_to_compile; ++i) {
         if (!program->Shaders[i]->CompileStatus)
-            return 10;
+            goto done;
     }
-    if (check)
-        return 0;
-    if(!apply_bindings(program,argv[4]))return 10;
-    link_shaders_init(ctx,program);
-    if(!gl_nir_link_glsl(ctx,program) || !program->data->LinkStatus){
-        fprintf(stdout,"%s\n",program->data->InfoLog?program->data->InfoLog:"link failed");
-        return 10;
+    if (check) {
+        result = 0;
+        goto done;
     }
-    struct Bundle data={0};
-    for(unsigned i=0;i<2;++i){
-        struct gl_linked_shader* st=program->_LinkedShaders[stages[i]];
-        if(!st || !st->Program || !st->Program->nir || !emit(st->Program->nir,program,&data,i))return 10;
+    if (!apply_bindings(program, argv[4]))
+        goto done;
+    link_shaders_init(ctx, program);
+    if (!gl_nir_link_glsl(ctx, program) || !program->data->LinkStatus) {
+        fprintf(stdout, "%s\n", program->data->InfoLog ? program->data->InfoLog : "link failed");
+        goto done;
     }
-    FILE* f=fopen(argv[5],"wb");
-    if(!f)return 20;
-    bool ok=write_bundle(f,&data);
-    if(fclose(f))ok=false;
-    if(!ok)remove(argv[5]);
-    return ok?0:20;
+
+    for (unsigned i = 0; i < 2; ++i) {
+        struct gl_linked_shader* st = program->_LinkedShaders[stages[i]];
+        if (!st || !st->Program || !st->Program->nir || !emit(st->Program->nir, program, &data, i))
+            goto done;
+    }
+
+    result = 20;
+    FILE* f = fopen(argv[5], "wb");
+    if (f) {
+        bool ok = write_bundle(f, &data);
+        if (fclose(f) == 0 && ok)
+            result = 0;
+        else
+            remove(argv[5]);
+    }
+
+done:
+    for (unsigned i = 0; i < data.count; ++i)
+        free(data.symbols[i].name);
+    free(data.symbols);
+    free(data.stages[0].image);
+    free(data.stages[1].image);
+    if (program)
+        standalone_compiler_cleanup(program, ctx);
+    free(storage);
+    return result;
 }

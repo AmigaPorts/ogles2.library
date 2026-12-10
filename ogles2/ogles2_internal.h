@@ -4,7 +4,8 @@
  * ogles2.library internals shared by the library's own files.
  */
 #include <exec/types.h>
-#include "nvidia_target.h"
+#include "nvidia_cache.h"
+#include "nvidia_batch.h"
 #include <exec/libraries.h>
 #include <exec/semaphores.h>
 #include <dos/dos.h>
@@ -32,6 +33,7 @@ struct OGLES2Library
     BPTR segList;
     struct SignalSemaphore lock; /* library-wide state: context list, log */
     struct SignalSemaphore compiler_lock; /* starting the shader compiler (compiler.c) */
+    struct OGLES2Context *nvidia_current;     /* contexts bound by tasks using the batch interface */
     ULONG contexts;                       /* with a GPU, in every program */
     /* Under `lock`: */
     ULONG serial;                         /* the last job serial handed out (job.c): unique across contexts */
@@ -61,6 +63,8 @@ struct OGLES2FarName
 
 struct OGLES2Share
 {
+    struct NvidiaCompilerWorker *nvidia_worker;
+    struct NvidiaCompileCache nvidia_cache; /* CPU compiler results, share lifetime */
     ULONG members;                    /* contexts in the group */
     struct OGLES2Context *first;      /* the members, through share_next */
     struct OGLES2Texture **tex;       /* texture.c: by name */
@@ -455,6 +459,9 @@ struct OGLES2Context
     struct OGLES2State state;
     struct OGLES2Display display;   /* zeroed for a state-only (test) context */
     struct V3DContext *v3d;         /* Pi GPU pools and control lists */
+    struct NvidiaDrawBatch *nvidia_batch;
+    struct Task *nvidia_task;
+    struct OGLES2Context *nvidia_next;
     struct NvidiaTarget nvidia;     /* active only when this board owns the drawable */
     UBYTE depth_bits, stencil_bits; /* of the default framebuffer */
     UBYTE depth_format;             /* OGLES2_DEPTH_*: the tile buffer's depth type */
@@ -671,6 +678,7 @@ struct OGLES2Texture *ogles2_texture_hidden(struct OGLES2Context *ctx, UWORD w, 
                                             GLenum format, GLenum type);
 void ogles2_texture_hidden_free(struct OGLES2Context *ctx, struct OGLES2Texture *t);
 /* fbo.c */
+BOOL ogles2_nvidia_flush(struct OGLES2Context *ctx);
 struct NvidiaTarget *ogles2_nvidia_draw_target(struct OGLES2Context *ctx);
 GLenum ogles2_nvidia_sampler(struct OGLES2Context *, unsigned unit, struct NvidiaSampler2D *);
 BOOL ogles2_texture_nvidia_renderable(struct OGLES2Texture *, unsigned face, unsigned level);
@@ -712,6 +720,7 @@ BOOL ogles2_compile_program_a2c(const char *vs, const char *fs, const char *path
                                 ULONG log_size);
 /* One shader through the front end: 1 compiled, 0 GLSL errors (in log),
  * -1 the compiler could not be run. */
+void ogles2_nvidia_compiler_stop(struct OGLES2Share *share);
 BOOL ogles2_nvidia_compile_shader(struct OGLES2Context *ctx, const struct OGLES2Shader *shader, char **info);
 BOOL ogles2_nvidia_compile_linked(struct OGLES2Context *ctx, struct OGLES2Program *program,
                                 void **bundle, ULONG *size, char **info);

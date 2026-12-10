@@ -14,7 +14,7 @@ CPMDeclarePackage(CMakeAmigaCommon
 # Programmable GTX 960 SDK used by the 68k frontend
 CPMDeclarePackage(NvidiaProgramSDK
   NAME NvidiaProgramSDK
-  GIT_TAG 5f0bdf1e9158e2e2473dcd8f0ea190dfe3fa2eb9
+  GIT_TAG c22d76c17ee1864a62ed3193b40b7398fe7e2089
   GITHUB_REPOSITORY AmigaPorts/nvidia.card
   DOWNLOAD_ONLY YES
 )
@@ -26,4 +26,11 @@ CPMDeclarePackage(GM206Compiler
   URL https://github.com/AmigaPorts/ogles2.library/releases/download/gm206glslc-1.2.0/gm206glslc-amigaos.tar.xz
   URL_HASH SHA256=54aabd598327f48616b2a5eda766eeb02d6c1fd6150fa71ab7a9d392e8c8d9cc
   DOWNLOAD_ONLY YES
+)
+
+# Shared Picasso96 provider ABI
+CPMDeclarePackage(rtg3d.library
+  GIT_TAG d8006816d7fa4473330575786729dd342226fd6a
+  GITHUB_REPOSITORY AmigaPorts/rtg3d.library
+  EXCLUDE_FROM_ALL YES
 )

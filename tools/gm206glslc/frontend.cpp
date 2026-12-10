@@ -69,20 +69,24 @@ extern "C" struct gl_shader_program *compileGm206Shaders(struct gl_context *ctx,
             type = GL_COMPUTE_SHADER;
         else {
             printf("Unsupported file or shader stage: %s\n", paths[i]);
-            return nullptr;
+            goto fail;
         }
 
         char *source = readSource(program, paths[i]);
         if (!source) {
             printf("Could not read shader source: %s\n", paths[i]);
-            return nullptr;
+            goto fail;
         }
         struct gl_shader *shader = standalone_add_shader_source(ctx, program, type, source);
         _mesa_glsl_compile_shader(ctx, shader, nullptr, false, false, true);
         if (shader->InfoLog && *shader->InfoLog)
             fputs(shader->InfoLog, stdout);
         if (!shader->CompileStatus)
-            return nullptr;
+            goto fail;
     }
     return program;
+
+fail:
+    standalone_compiler_cleanup(program, ctx);
+    return nullptr;
 }

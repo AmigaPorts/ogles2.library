@@ -37,7 +37,7 @@ V3D_OBJ   := $(V3D_SRC:%=$(B)/obj/v3dcore/%.o)
 V3D_HDR   := $(wildcard v3dcore/include/*.h v3dcore/hw/*.h)
 
 GEN_STAMP := $(B)/gen/.stamp
-LIB_SRC   := ogles2/library.c ogles2/log.c ogles2/context.c ogles2/nvidia_target.c ogles2/nvidia_draw.c ogles2/nvidia_compiler.c ogles2/device.c ogles2/runtime.c \
+LIB_SRC   := ogles2/library.c ogles2/log.c ogles2/context.c ogles2/nvidia_target.c ogles2/nvidia_batch.c ogles2/nvidia_draw.c ogles2/nvidia_compiler.c ogles2/nvidia_cache.c ogles2/device.c ogles2/runtime.c \
              ogles2/state.c ogles2/display.c ogles2/job.c ogles2/frame.c ogles2/program.c \
              ogles2/draw.c ogles2/v3dp.c ogles2/blake3.c ogles2/texture.c \
              ogles2/buffer.c ogles2/compiler.c ogles2/etc1.c ogles2/fbo.c ogles2/copy.c ogles2/share.c \
@@ -54,13 +54,13 @@ CLIENT_OBJ := $(patsubst %.c,$(B)/obj/%.o,$(CLIENT_SRC)) $(B)/obj/client/lvo.o \
               $(B)/obj/gen/agl_gen.o $(B)/obj/gen/procaddr.o
 
 .PHONY: all gen clean vbcc
-all: $(B)/fpcheck.ok $(B)/libv3dcore.a $(B)/ogles2.library $(B)/libogles2.a $(B)/tests/abi_layout $(B)/tests/smoke \
+all: $(B)/fpcheck.ok $(B)/libv3dcore.a $(B)/ogles2.library $(B)/libogles2.a $(B)/tests/abi_layout $(B)/tests/smoke $(B)/tests/runtime_fill \
      $(B)/tests/abi_probe $(B)/tests/m1_clear $(B)/tests/m1_probe $(B)/tests/m1_draw $(B)/tests/m1_hwprobe $(B)/tests/m1_soak $(B)/tests/m2_link $(B)/tests/m2_texture $(B)/tests/m2_elements $(B)/tests/m2_buffers $(B)/tests/m4_stress $(B)/tests/m4_depth $(B)/tests/m4_setbitmap $(B)/tests/gears_gles2 $(B)/tests/cachetime $(B)/tests/emuspeed $(B)/tests/m5_fbo \
      $(B)/tests/rtt_churn $(B)/tests/m6_share $(B)/tests/m6_tasks $(B)/tests/m6_ext $(B)/tests/m6_tfu $(B)/tests/m6_flip $(B)/tests/m6_vsync $(B)/tests/m6_msaa $(B)/tests/m7_points $(B)/tests/m7_s3tc $(B)/tests/m7_clip $(B)/tests/m7_mrt $(B)/tests/m7_half $(B)/tests/m7_copy $(B)/cmd/OGLES2Log $(B)/amictl/amictld
 
 # ---- generated code (plan section 6.6). Re-run when the inputs or the set of
 # implemented ogles2_* functions change.
-$(GEN_STAMP): gen/gen_ogles2.py gen/api.txt gen/agl.txt gen/abi_order.txt gen/khronos/gl.xml $(LIB_SRC)
+$(GEN_STAMP): gen/gen_ogles2.py gen/api.txt gen/agl.txt gen/abi_order.txt gen/khronos/gl.xml $(LIB_SRC) ogles2/nvidia_cache.h
 	$(PYTHON) gen/gen_ogles2.py --out $(B)/gen --impl-dir ogles2
 	@touch $@
 $(GEN_LIB) $(GEN_CLIENT) $(B)/gen/tests/abi_layout.c: $(GEN_STAMP)
@@ -68,9 +68,10 @@ gen: $(GEN_STAMP)
 
 # ---- float->integer check: everything in the library compiled to assembly,
 # no conversion without fintrz (see CPU above; tools/check_fpconv.py).
-$(B)/fpcheck.ok: $(LIB_SRC) $(V3D_SRC:%=v3dcore/hw/%.c) $(V3D_HDR) tools/check_fpconv.py $(GEN_STAMP) Makefile
+$(B)/fpcheck.ok: $(LIB_SRC) $(V3D_SRC:%=v3dcore/hw/%.c) $(V3D_HDR) ogles2/gm206_compiler_port.h tools/check_fpconv.py $(GEN_STAMP) Makefile
 	@mkdir -p $(B)/asm
-	@for f in $(LIB_SRC); do \
+	$(CC) $(CFLAGS) -ffreestanding -S ogles2/runtime.c -o $(B)/asm/runtime.s
+	@for f in $(filter-out ogles2/runtime.c,$(LIB_SRC)); do \
 	  $(CC) $(CFLAGS) $(INC) -Iv3dcore/include -Iv3dcore/hw -S $$f -o $(B)/asm/$$(basename $$f .c).s || exit 1; \
 	done
 	@for f in $(V3D_SRC); do \
@@ -91,6 +92,11 @@ $(B)/libv3dcore.a: $(V3D_OBJ)
 	$(AR) rcs $@ $^
 
 # ---- library
+$(B)/obj/ogles2/nvidia_compiler.o: ogles2/gm206_compiler_port.h
+$(B)/obj/ogles2/runtime.o: private CFLAGS += -ffreestanding
+$(B)/tests/runtime_fill: tests/runtime/fill.c $(B)/obj/ogles2/runtime.o
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $^ -o $@
 $(V3D_USERS:%=$(B)/obj/ogles2/%.o): $(B)/obj/ogles2/%.o: ogles2/%.c ogles2/ogles2_internal.h $(V3D_HDR) $(GEN_STAMP) Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(INC) -Iv3dcore/include -Iv3dcore/hw -c $< -o $@

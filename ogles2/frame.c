@@ -140,6 +140,8 @@ void ogles2_glReadPixels(struct OGLES2Context *ctx, GLint x, GLint y, GLsizei wi
     y1 = y + height > (LONG)ctx->fb_h ? (LONG)ctx->fb_h : y + height;
     if (x0 >= x1 || y0 >= y1)
         return;
+    if (ctx->nvidia.board && ctx->draw_fb && !ogles2_nvidia_flush(ctx))
+        return;
     if ((!ctx->nvidia.board || !ctx->draw_fb) && !ogles2_job_flush(ctx, FALSE))
         return;
     ogles2_job_finish(ctx);
@@ -302,6 +304,8 @@ void ogles2_aglSetBitmap(struct OGLES2Context *ctx, struct BitMap *bitmap)
         return;
     if (bitmap == ctx->display.bitmap)
         return;
+    if (!ogles2_nvidia_flush(ctx))
+        return;
     if (ctx->v3d) {
         ogles2_job_flush(ctx, TRUE);
         ogles2_job_finish(ctx);
@@ -342,6 +346,8 @@ static void set_window(struct OGLES2Context *ctx, struct Window *w)
 {
     struct OGLES2Display old;
     if (!has_surface(ctx))
+        return;
+    if (!ogles2_nvidia_flush(ctx))
         return;
     if (ctx->v3d) {
         ogles2_job_flush(ctx, TRUE);

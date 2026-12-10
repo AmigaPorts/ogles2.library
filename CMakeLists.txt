@@ -5,6 +5,10 @@ project(ogles2.library VERSION 1.3 LANGUAGES C ASM)
 set(CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(CPM-init)
 
+if(NOT TARGET rtg3d)
+    CPMGetPackage(rtg3d.library)
+endif()
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 include(NvidiaProgram)
 option(OGLES2_BUILD_TESTS "Build AmigaOS ABI and smoke tests" ON)
@@ -18,7 +22,7 @@ target_include_directories(ogles2 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include 
 
 set(ogles2_generated "${CMAKE_CURRENT_BINARY_DIR}/gen")
 set(ogles2_sources
-    ogles2/library.c ogles2/log.c ogles2/context.c ogles2/nvidia_target.c ogles2/nvidia_draw.c ogles2/nvidia_compiler.c ogles2/device.c ogles2/runtime.c
+    ogles2/library.c ogles2/log.c ogles2/context.c ogles2/nvidia_target.c ogles2/nvidia_batch.c ogles2/nvidia_draw.c ogles2/nvidia_compiler.c ogles2/nvidia_cache.c ogles2/device.c ogles2/runtime.c
     ogles2/state.c ogles2/display.c ogles2/job.c ogles2/frame.c ogles2/program.c
     ogles2/draw.c ogles2/v3dp.c ogles2/blake3.c ogles2/texture.c ogles2/buffer.c
     ogles2/compiler.c ogles2/etc1.c ogles2/fbo.c ogles2/copy.c ogles2/share.c ogles2/debug.c
@@ -54,6 +58,8 @@ target_compile_options(ogles2_v3dcore PRIVATE ${ogles2_cpu} -O2 -fno-strict-alia
 
 add_executable(ogles2_resident ogles2/start.s ${ogles2_sources}
     "${ogles2_generated}/ogles2/dispatch_table.c" "${ogles2_generated}/ogles2/stubs.c")
+# The resident supplies its own C primitives. Its byte loops must not call themselves.
+set_source_files_properties(ogles2/runtime.c PROPERTIES COMPILE_OPTIONS -ffreestanding)
 add_dependencies(ogles2_resident ogles2_generate ogles2)
 set_target_properties(ogles2_resident PROPERTIES OUTPUT_NAME "ogles2.library.debug")
 target_include_directories(ogles2_resident PRIVATE include ogles2 v3dcore/include v3dcore/hw
@@ -62,7 +68,7 @@ target_compile_options(ogles2_resident PRIVATE ${ogles2_cpu} -O2 -fno-strict-ali
     "$<$<COMPILE_LANGUAGE:C>:-save-temps=obj>")
 target_link_options(ogles2_resident PRIVATE ${ogles2_cpu} -nostdlib -nostartfiles -nodefaultlibs
     "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/ogles2.library.map")
-target_link_libraries(ogles2_resident PRIVATE ogles2 ogles2_v3dcore ogles_nvidia_program gcc)
+target_link_libraries(ogles2_resident PRIVATE rtg3d ogles2 ogles2_v3dcore ogles_nvidia_program gcc)
 
 set(ogles2_binary "${CMAKE_CURRENT_BINARY_DIR}/Libs/ogles2.library")
 add_custom_command(OUTPUT "${ogles2_binary}"
@@ -103,6 +109,9 @@ target_compile_options(OGLES2Log PRIVATE ${ogles2_cpu})
 target_link_libraries(OGLES2Log PRIVATE ogles2_client)
 
 if(OGLES2_BUILD_TESTS)
+    add_executable(ogles2_runtime_fill tests/runtime/fill.c ogles2/runtime.c)
+    target_compile_options(ogles2_runtime_fill PRIVATE ${ogles2_cpu} -O2 -fno-strict-aliasing)
+    target_link_options(ogles2_runtime_fill PRIVATE ${ogles2_cpu})
     add_executable(ogles2_abi_layout "${ogles2_generated}/tests/abi_layout.c")
     add_executable(ogles2_abi_probe tests/abi_probe/abi_probe.c)
     add_executable(ogles2_smoke tests/smoke/smoke.c)
