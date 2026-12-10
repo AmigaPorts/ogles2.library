@@ -324,6 +324,10 @@ void ogles2_compiler_stop(void)
 
 void ogles2_glReleaseShaderCompiler(struct OGLES2Context *ctx)
 {
-    if (ogles2_context_valid(ctx))
+    if (!ogles2_context_valid(ctx))
+        return;
+    if (ctx->nvidia.board)
+        ogles2_nvidia_compiler_stop(ctx->share);
+    else
         ogles2_compiler_stop(); /* started again by the next program without a binary */
 }

@@ -22,6 +22,9 @@
 #include <proto/exec.h>
 #include <string.h>
 #include "ogles2_internal.h"
+#ifdef OGLES2_HAVE_RTG3D
+#include "rtg_draw.h"
+#endif
 #include "v3d_context.h"
 #include "v3d_frame.h"
 #include "v3d_hw.h"
@@ -60,6 +63,12 @@ struct OGLES2Buffer
     ULONG size;
     UBYTE *data;             /* shadow, AllocVec'd; NULL while size is 0 */
     ULONG serial;            /* bumped on every change of the data */
+#ifdef OGLES2_HAVE_RTG3D
+    ULONG dirty_from, dirty_start, dirty_end;
+    ULONG storageSerial;
+    BOOL dirty;
+    BOOL storageOrphaned;
+#endif
     BOOL bound_once;         /* a buffer object exists once bound (GLES 2.0 2.9) */
     BOOL mapped;             /* OES_mapbuffer: glMapBufferOES handed out the shadow */
     struct gpu_copy copy[OGLES2_BUFFER_COPIES];
@@ -70,6 +79,61 @@ struct OGLES2BufState
     struct OGLES2Share *sh;               /* the buffers: sh->buf, sh->nbuf (share.c) */
     struct OGLES2Buffer *array, *element; /* GL_ARRAY_BUFFER, GL_ELEMENT_ARRAY_BUFFER */
 };
+
+static void record_write(struct OGLES2Buffer *b, ULONG offset, ULONG length, BOOL resized)
+{
+#ifdef OGLES2_HAVE_RTG3D
+    if (!b->dirty || resized) {
+        b->dirty_from = b->serial;
+        b->dirty_start = offset;
+        b->dirty_end = offset + length;
+        b->dirty = TRUE;
+    } else if (length) {
+        ULONG end = offset + length;
+        if (b->dirty_start == b->dirty_end || offset < b->dirty_start)
+            b->dirty_start = offset;
+        if (end > b->dirty_end)
+            b->dirty_end = end;
+    }
+#else
+    (void)offset;
+    (void)length;
+    (void)resized;
+#endif
+    b->serial++;
+}
+
+#ifdef OGLES2_HAVE_RTG3D
+void ogles2_buffer_upload_range(const struct OGLES2Buffer *b, ULONG version, ULONG *offset, ULONG *length)
+{
+    if (b->dirty && b->dirty_from == version) {
+        *offset = b->dirty_start;
+        *length = b->dirty_end - b->dirty_start;
+    } else {
+        *offset = 0;
+        *length = b->size;
+    }
+}
+
+BOOL ogles2_buffer_orphan_update(const struct OGLES2Buffer *b, ULONG version)
+{
+    ULONG distance = b->serial - version;
+    return !b->mapped && b->dirty && b->dirty_from == version && b->storageOrphaned &&
+        distance && b->serial - b->storageSerial < distance;
+}
+
+static void record_storage_replacement(struct OGLES2Buffer *b, BOOL orphaned)
+{
+    b->storageSerial = b->serial;
+    b->storageOrphaned = orphaned;
+}
+
+void ogles2_buffer_uploaded(struct OGLES2Buffer *b, ULONG version)
+{
+    if (b->serial == version)
+        b->dirty = FALSE;
+}
+#endif
 
 static struct OGLES2BufState *bs_get(struct OGLES2Context *ctx)
 {
@@ -97,6 +161,10 @@ static void drop_copies(struct OGLES2Context *ctx, struct OGLES2Buffer *b)
 
 static void free_buffer(struct OGLES2Context *ctx, struct OGLES2Buffer *b)
 {
+#ifdef OGLES2_HAVE_RTG3D
+    for (struct OGLES2Context *c = ctx->share->first; c; c = c->share_next)
+        ogles2_rtg_drop_buffer(c, b);
+#endif
     drop_copies(ctx, b);
     if (b->data)
         FreeVec(b->data);
@@ -110,6 +178,9 @@ void ogles2_buffers_free(struct OGLES2Context *ctx)
     struct OGLES2BufState *bs = ctx->buf;
     struct OGLES2Share *sh = ctx->share;
     GLuint i;
+#ifdef OGLES2_HAVE_RTG3D
+    ogles2_rtg_drop_buffers(ctx);
+#endif
     if (sh && sh->members == 1) {
         for (i = 1; i < sh->nbuf; i++)
             if (sh->buf[i])
@@ -315,7 +386,10 @@ static void buffer_data(struct OGLES2Context *ctx, GLenum target, GLsizeiptr siz
             memcpy(b->data, data, (ULONG)size);
         drop_copies(ctx, b);
         b->usage = usage;
-        b->serial++;
+        record_write(b, 0, data ? b->size : 0, FALSE);
+#ifdef OGLES2_HAVE_RTG3D
+        record_storage_replacement(b, data == NULL);
+#endif
         return;
     }
     if (size && !(shadow = AllocVec((ULONG)size, MEMF_ANY | MEMF_CLEAR))) {
@@ -331,7 +405,10 @@ static void buffer_data(struct OGLES2Context *ctx, GLenum target, GLsizeiptr siz
     b->size = (ULONG)size;
     b->usage = usage;
     b->mapped = FALSE; /* new storage: an old mapping is gone */
-    b->serial++;
+    record_write(b, 0, b->size, TRUE);
+#ifdef OGLES2_HAVE_RTG3D
+    record_storage_replacement(b, data == NULL);
+#endif
 }
 
 /* Timed for probe P (frame.c). */
@@ -402,7 +479,7 @@ static void buffer_sub_data(struct OGLES2Context *ctx, GLenum target, GLintptr o
     if (!size || !data)
         return;
     memcpy(b->data + offset, data, (ULONG)size);
-    b->serial++;
+    record_write(b, offset, size, FALSE);
     patch_copies(ctx, b, (ULONG)offset, (ULONG)size);
 }
 
@@ -487,7 +564,7 @@ GLboolean ogles2_glUnmapBufferOES(struct OGLES2Context *ctx, GLenum target)
     b->mapped = FALSE;
     /* Anything may have changed: every copy starts afresh. */
     drop_copies(ctx, b);
-    b->serial++;
+    record_write(b, 0, b->size, FALSE);
     return GL_TRUE;
 }
 
@@ -536,6 +613,18 @@ GLuint ogles2_buffer_name(const struct OGLES2Buffer *b)
 {
     return b ? b->name : 0;
 }
+
+#ifdef OGLES2_HAVE_RTG3D
+struct OGLES2Buffer *ogles2_element_buffer(struct OGLES2Context *ctx)
+{
+    return ctx->buf ? ctx->buf->element : NULL;
+}
+
+ULONG ogles2_buffer_version(const struct OGLES2Buffer *b)
+{
+    return b->serial;
+}
+#endif
 
 ULONG ogles2_buffer_size(const struct OGLES2Buffer *b)
 {

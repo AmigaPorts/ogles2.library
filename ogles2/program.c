@@ -30,6 +30,11 @@
 #include <proto/dos.h>
 #include <string.h>
 #include "ogles2_internal.h"
+#ifdef OGLES2_HAVE_RTG3D
+#include "rtg_draw.h"
+#endif
+#include "native_program.h"
+#include "program_backend.h"
 #include "builtin_shaders.h"
 #include <nvidia/program.h>
 #include "blake3.h"
@@ -199,15 +204,6 @@ static void release_shader(struct OGLES2Context *ctx, struct OGLES2Shader *s)
         free_shader(ctx, s);
 }
 
-/* A linked NVIDIA executable owns one card program and its reflection data.
- * The share group keeps the card open through the last program deletion. */
-struct NvidiaLinkedProgram
-{
-    struct OGLES2Image image;
-    struct Library *card;
-    UBYTE location[OGLES2_MAX_VERTEX_ATTRIBS];
-};
-
 static void unlink_program(struct OGLES2Context *ctx, struct OGLES2Program *p)
 {
     int k;
@@ -234,12 +230,13 @@ static void unlink_program(struct OGLES2Context *ctx, struct OGLES2Program *p)
     p->var_ok = FALSE;
     p->nsamplers = 0xff;
     if (p->image && p->image->nvidia_program) {
-        struct NvidiaLinkedProgram *linked = (struct NvidiaLinkedProgram *)p->image;
+        struct OGLES2NativeImage *linked = (struct OGLES2NativeImage *)p->image;
         if (ctx)
             ogles2_nvidia_finish_shared(ctx);
         nvidiaDeleteProgram(linked->card, linked->image.nvidia_program);
         FreeVec(linked);
-    }
+    } else if (p->image && p->image->backend)
+        p->image->backend->releaseImage((struct OGLES2NativeImage *)p->image);
     p->image = 0;
     p->linked = GL_FALSE;
     (void)ctx;
@@ -310,6 +307,8 @@ void ogles2_objects_free(struct OGLES2Context *ctx)
         FreeVec(ctx->share->objects);
     ctx->share->objects = 0;
     ctx->share->nobjects = 0;
+    ogles2_nvidia_compiler_stop(ctx->share);
+    nvidiaCompileCacheFree(&ctx->share->nvidia_cache);
     while (ctx->share->images) {
         struct OGLES2Image *im = ctx->share->images;
         ctx->share->images = im->next;
@@ -411,6 +410,43 @@ static void write_record(const char *path, const char *log);
 static void write_fail_record(const char *path, ULONG compiler, const char *log);
 static char *dup_text(const char *t, ULONG n);
 
+static void compileRtgShader(struct OGLES2Context *ctx, struct OGLES2Shader *shader)
+{
+    struct OGLES2RTGDraw *owner = ctx->rtg_draw;
+    const struct RTG3DOperations *base = owner->binding.operations;
+    const struct RTG3DShaderOperations *ops = (const struct RTG3DShaderOperations *)base;
+    if (base->size < sizeof(*ops) || !ops->validateShader) {
+        static const char message[] = "The RTG3D provider did not supply its shader validator.\n";
+        shader->info_log = dup_text(message, sizeof(message) - 1);
+        return;
+    }
+
+    enum { LOG_SIZE = 4096 };
+    char *log = AllocVec(LOG_SIZE, MEMF_ANY);
+    if (!log) {
+        ogles2_error(ctx, GL_OUT_OF_MEMORY);
+        return;
+    }
+
+    ULONG stage = shader->type == GL_VERTEX_SHADER ? RTG3D_VERTEX_SHADER : RTG3D_FRAGMENT_SHADER;
+    struct RTG3DShaderSource source = {stage, str_len(shader->source), shader->source};
+    log[0] = 0;
+    LONG rc = ops->validateShader(owner->binding.context, &source, 100, log, LOG_SIZE);
+    log[LOG_SIZE - 1] = 0;
+
+    if (*log) {
+        shader->info_log = dup_text(log, str_len(log));
+    }
+    FreeVec(log);
+    shader->compiled = rc == RTG3D_OK;
+
+    if (rc == RTG3D_NO_MEMORY) {
+        ogles2_error(ctx, GL_OUT_OF_MEMORY);
+    } else if (rc == RTG3D_DEVICE_LOST) {
+        ogles2_error(ctx, GL_INVALID_OPERATION);
+    }
+}
+
 /* With the on-target compiler (plan 8.4) a shader is compiled here, for
  * its GL_COMPILE_STATUS and info log; its record in the disk cache
  * (shader_record) answers for it next time without the compiler. Without
@@ -432,6 +468,15 @@ void ogles2_glCompileShader(struct OGLES2Context *ctx, GLuint shader)
     s->compiled = GL_FALSE;
     if (!s->source)
         return;
+    const struct OGLES2ProgramBackend *backend = ogles2_program_backend(ctx);
+    if (backend && backend->compile) {
+        s->compiled = backend->compile(s, &s->info_log) ? GL_TRUE : GL_FALSE;
+        return;
+    }
+    if (ctx->rtg_draw && (ctx->rtg_draw->caps.features & RTG3D_CAP_SHADER_VALIDATION)) {
+        compileRtgShader(ctx, s);
+        return;
+    }
     if (ctx->nvidia.board) {
         s->compiled = ogles2_nvidia_compile_shader(ctx, s, &s->info_log) ? GL_TRUE : GL_FALSE;
         return;
@@ -1067,16 +1112,10 @@ const struct OGLES2Image *ogles2_image_a2c(struct OGLES2Image *im)
 
 /* After an image is set: attribute locations, uniform locations, constant
  * buffers. FALSE (with the log set) if the attributes do not fit. */
-static BOOL bind_image(struct OGLES2Program *p, const struct OGLES2Image *im)
+static BOOL assign_attribs(struct OGLES2Program *p, const struct OGLES2Image *im)
 {
     ULONG used = 0;
     int a, i, k, n;
-    UWORD u, nloc = 0;
-
-    p->var_ok = FALSE;     /* draw.c's per-program caches start empty */
-    p->us_var[0] = p->us_var[1] = 0;
-    p->nsamplers = 0xff;
-    p->nslots = 0xff;
 
     /* Attribute locations: glBindAttribLocation first, then the lowest free
      * run (a matrix takes one location per column). */
@@ -1105,6 +1144,24 @@ static BOOL bind_image(struct OGLES2Program *p, const struct OGLES2Image *im)
         p->attrib_index[a] = (UBYTE)i;
         used |= ((1UL << n) - 1) << i;
     }
+
+    return TRUE;
+}
+
+static BOOL bind_image(struct OGLES2Program *p, const struct OGLES2Image *im, const UBYTE *locations)
+{
+    int k;
+    UWORD u, nloc = 0;
+
+    p->var_ok = FALSE;     /* draw.c's per-program caches start empty */
+    p->us_var[0] = p->us_var[1] = 0;
+    p->nsamplers = 0xff;
+    p->nslots = 0xff;
+
+    if (locations)
+        memcpy(p->attrib_index, locations, im->nattribs);
+    else if (!assign_attribs(p, im))
+        return FALSE;
 
     /* Uniform locations: one per array element of every visible uniform. */
     for (u = 0; u < im->nuniforms; u++)
@@ -1152,23 +1209,26 @@ static BOOL bind_image(struct OGLES2Program *p, const struct OGLES2Image *im)
 
 static int type_shape(GLenum type, int *kind, int *components, int *columns);
 
-/* Convert GM206 reflection into the same active variables and constant-buffer
+/* Convert compiler reflection into the same active variables and constant-buffer
  * placements used by the public GL calls. The compiler chooses fetch slots
  * independently of GLES locations. The two stages can also place a shared
  * uniform at different offsets. */
-static struct NvidiaLinkedProgram *reflectNvidiaProgram(const struct NvidiaProgram *program)
+struct OGLES2NativeImage *ogles2_reflect_native(const struct OGLES2NativeReflection *reflection)
 {
     ULONG attributes = 0, uniforms = 0, name_bytes = 0, locations = 0;
     ULONG sampler_slots[2] = {0, 0};
-    for (ULONG i = 0; i < program->symbol_count; ++i) {
-        struct NvidiaProgramSymbol symbol;
-        getNvidiaProgramSymbol(program, i, &symbol);
+    for (ULONG i = 0; i < reflection->count; ++i) {
+        struct OGLES2NativeSymbol symbol;
+        if (!reflection->get_symbol(reflection->symbols, i, &symbol) || !symbol.name ||
+            !*symbol.name || !symbol.array_size)
+            return NULL;
+
         ULONG length = strlen(symbol.name) + 1;
         if (length > 0x7fffffffUL - name_bytes)
             return NULL;
         name_bytes += length;
 
-        if (symbol.kind == NVIDIA_ATTRIBUTE) {
+        if (symbol.kind == OGLES2_NATIVE_ATTRIBUTE) {
             if (++attributes > OGLES2_MAX_VERTEX_ATTRIBS || symbol.array_size != 1)
                 return NULL;
         } else {
@@ -1179,12 +1239,12 @@ static struct NvidiaLinkedProgram *reflectNvidiaProgram(const struct NvidiaProgr
         }
     }
 
-    ULONG bytes = sizeof(struct NvidiaLinkedProgram) + attributes * sizeof(struct OGLES2ImageAttrib) +
+    ULONG bytes = sizeof(struct OGLES2NativeImage) + attributes * sizeof(struct OGLES2ImageAttrib) +
         uniforms * (sizeof(struct OGLES2ImageUniform) + 2 * sizeof(struct OGLES2Place));
     if (name_bytes > 0x7fffffffUL - bytes)
         return NULL;
 
-    struct NvidiaLinkedProgram *linked = AllocVec(bytes + name_bytes, MEMF_ANY | MEMF_CLEAR);
+    struct OGLES2NativeImage *linked = AllocVec(bytes + name_bytes, MEMF_ANY | MEMF_CLEAR);
     if (!linked)
         return NULL;
 
@@ -1195,29 +1255,61 @@ static struct NvidiaLinkedProgram *reflectNvidiaProgram(const struct NvidiaProgr
     char *names = (void *)(places + 2 * uniforms);
     image->attribs = attrs;
     image->uniforms = vars;
-    image->cbuf_words[0] = program->vertex.uniform_bytes / 4;
-    image->cbuf_words[1] = program->fragment.uniform_bytes / 4;
-    image->name = "NVIDIA GLSL program";
+    image->cbuf_words[0] = reflection->uniform_words[0];
+    image->cbuf_words[1] = reflection->uniform_words[1];
+    image->name = reflection->name;
 
-    for (ULONG i = 0; i < program->symbol_count; ++i) {
-        struct NvidiaProgramSymbol symbol;
+    ULONG declared_inputs = 0;
+    for (ULONG i = 0; i < reflection->count; ++i) {
+        struct OGLES2NativeSymbol symbol;
         int kind, components, columns;
-        getNvidiaProgramSymbol(program, i, &symbol);
-        if (!type_shape(symbol.type, &kind, &components, &columns))
+        if (!reflection->get_symbol(reflection->symbols, i, &symbol) ||
+            !type_shape(symbol.type, &kind, &components, &columns))
             goto invalid;
 
         ULONG length = strlen(symbol.name);
         memcpy(names, symbol.name, length + 1);
-        if (symbol.kind == NVIDIA_ATTRIBUTE) {
+        if (symbol.kind == OGLES2_NATIVE_ATTRIBUTE) {
+            if (symbol.location > (ULONG)(OGLES2_MAX_VERTEX_ATTRIBS - columns) ||
+                symbol.placement[1] != UINT32_MAX)
+                goto invalid;
+
+            ULONG column_mask = (1UL << columns) - 1;
+            ULONG declared = column_mask << symbol.location;
+            uint32_t slot = symbol.placement[0];
+            ULONG used_columns = 0;
+            if (reflection->has_input_mask) {
+                if (declared_inputs & declared)
+                    goto invalid;
+                declared_inputs |= declared;
+                used_columns = (reflection->active_inputs >> symbol.location) & column_mask;
+
+                ULONG earlier = reflection->active_inputs & ((1UL << symbol.location) - 1);
+                uint32_t packed = 0;
+                while (earlier) {
+                    earlier &= earlier - 1;
+                    ++packed;
+                }
+                if (slot != (used_columns ? packed : UINT32_MAX))
+                    goto invalid;
+            } else if (slot > (ULONG)(OGLES2_MAX_VERTEX_ATTRIBS - columns)) {
+                goto invalid;
+            }
+
             linked->location[image->nattribs] = symbol.location;
             struct OGLES2ImageAttrib *a = &attrs[image->nattribs++];
             a->name = names;
             a->type = symbol.type;
-            a->slot = symbol.vertex;
+            a->slot = slot == UINT32_MAX ? 0xff : slot;
             a->columns = columns;
+            a->colmask = used_columns;
         } else {
+            if (symbol.kind != OGLES2_NATIVE_UNIFORM && symbol.kind != OGLES2_NATIVE_SAMPLER)
+                goto invalid;
+
             struct OGLES2ImageUniform *u = &vars[image->nuniforms];
             u->name = names;
+            u->provider_location = symbol.location;
             u->type = symbol.type;
             if (length >= 3 && str_eq(names + length - 3, "[0]")) {
                 names[length - 3] = 0;
@@ -1228,16 +1320,24 @@ static struct NvidiaLinkedProgram *reflectNvidiaProgram(const struct NvidiaProgr
             u->sampler[0] = u->sampler[1] = ~0UL;
             u->places = places;
             for (unsigned stage = 0; stage < 2; ++stage) {
-                ULONG offset = stage ? symbol.fragment : symbol.vertex;
-                if (symbol.kind == NVIDIA_SAMPLER) {
+                ULONG offset = symbol.placement[stage];
+                if (symbol.kind == OGLES2_NATIVE_SAMPLER) {
                     u->sampler[stage] = offset;
                     if (offset != UINT32_MAX) {
+                        if (offset >= OGLES2_MAX_STAGE_SAMPLERS ||
+                            symbol.array_size > OGLES2_MAX_STAGE_SAMPLERS - offset)
+                            goto invalid;
                         ULONG mask = ((1UL << symbol.array_size) - 1) << offset;
                         if (sampler_slots[stage] & mask)
                             goto invalid;
                         sampler_slots[stage] |= mask;
                     }
                 } else if (offset != UINT32_MAX) {
+                    ULONG words = image->cbuf_words[stage];
+                    if ((offset & 15) || offset / 4 > words ||
+                        symbol.array_size > (words - offset / 4) / (4 * columns))
+                        goto invalid;
+
                     places->stage = stage;
                     places->offset = offset / 4;
                     places->vec_stride = 4;
@@ -1250,6 +1350,9 @@ static struct NvidiaLinkedProgram *reflectNvidiaProgram(const struct NvidiaProgr
         }
         names += length + 1;
     }
+    if (reflection->has_input_mask && (reflection->active_inputs & ~declared_inputs))
+        goto invalid;
+
     for (unsigned stage = 0; stage < 2; ++stage) {
         ULONG slots = sampler_slots[stage];
         if (slots & (slots + 1))
@@ -1260,6 +1363,28 @@ static struct NvidiaLinkedProgram *reflectNvidiaProgram(const struct NvidiaProgr
 invalid:
     FreeVec(linked);
     return NULL;
+}
+
+static BOOL getNvidiaSymbol(const void *program, ULONG index, struct OGLES2NativeSymbol *symbol)
+{
+    struct NvidiaProgramSymbol decoded;
+    if (!getNvidiaProgramSymbol(program, index, &decoded))
+        return FALSE;
+
+    _Static_assert((int)NVIDIA_ATTRIBUTE == OGLES2_NATIVE_ATTRIBUTE &&
+        (int)NVIDIA_UNIFORM == OGLES2_NATIVE_UNIFORM && (int)NVIDIA_SAMPLER == OGLES2_NATIVE_SAMPLER,
+        "NVIDIA reflection uses the native symbol kinds");
+    *symbol = (struct OGLES2NativeSymbol){decoded.name, (enum OGLES2NativeSymbolKind)decoded.kind,
+        decoded.type, decoded.array_size, decoded.location, {decoded.vertex, decoded.fragment}};
+    return TRUE;
+}
+
+BOOL ogles2_bind_native_image(struct OGLES2Program *program, const struct OGLES2NativeImage *image)
+{
+    if (!bind_image(program, &image->image, image->location))
+        return FALSE;
+    program->linked = GL_TRUE;
+    return TRUE;
 }
 
 static void linkNvidiaProgram(struct OGLES2Context *ctx, struct OGLES2Program *p)
@@ -1275,9 +1400,17 @@ static void linkNvidiaProgram(struct OGLES2Context *ctx, struct OGLES2Program *p
         return;
 
     struct NvidiaProgram decoded;
-    struct NvidiaLinkedProgram *linked = NULL;
-    if (readNvidiaProgram(bundle, bytes, &decoded))
-        linked = reflectNvidiaProgram(&decoded);
+    struct OGLES2NativeImage *linked = NULL;
+    if (readNvidiaProgram(bundle, bytes, &decoded)) {
+        const struct OGLES2NativeReflection reflection = {
+            .name = "NVIDIA GLSL program",
+            .symbols = &decoded,
+            .get_symbol = getNvidiaSymbol,
+            .count = decoded.symbol_count,
+            .uniform_words = {decoded.vertex.uniform_bytes / 4, decoded.fragment.uniform_bytes / 4},
+        };
+        linked = ogles2_reflect_native(&reflection);
+    }
 
     if (linked) {
         struct RenderInfo surface;
@@ -1297,7 +1430,7 @@ static void linkNvidiaProgram(struct OGLES2Context *ctx, struct OGLES2Program *p
             FreeVec(linked);
         return;
     }
-    if (!bind_image(p, &linked->image)) {
+    if (!ogles2_bind_native_image(p, linked)) {
         if (ctx)
             ogles2_nvidia_finish_shared(ctx);
         nvidiaDeleteProgram(linked->card, linked->image.nvidia_program);
@@ -1305,8 +1438,6 @@ static void linkNvidiaProgram(struct OGLES2Context *ctx, struct OGLES2Program *p
         unlink_program(ctx, p);
         return;
     }
-    memcpy(p->attrib_index, linked->location, linked->image.nattribs);
-    p->linked = GL_TRUE;
 }
 
 static void describe_variants(struct OGLES2Program *p, const struct OGLES2Image *im, const char *hex);
@@ -1332,6 +1463,20 @@ void ogles2_glLinkProgram(struct OGLES2Context *ctx, GLuint program)
             set_log(p, "the fragment shader did not compile:\n", p->fs->info_log);
         else
             set_log(p, "a compiled vertex shader and fragment shader must be attached", 0);
+        return;
+    }
+    const struct OGLES2ProgramBackend *backend = ogles2_program_backend(ctx);
+    if (backend) {
+        struct OGLES2NativeImage *linked = NULL;
+        char *log = NULL;
+        BOOL compiled = backend->link(ctx, p, &linked, &log);
+        set_log(p, log ? log : (compiled ? "" : "Native program linking failed"), 0);
+        if (log)
+            FreeVec(log);
+        if (linked && !ogles2_bind_native_image(p, linked)) {
+            backend->releaseImage(linked);
+            unlink_program(ctx, p);
+        }
         return;
     }
     if (ctx->nvidia.board) {
@@ -1364,7 +1509,7 @@ void ogles2_glLinkProgram(struct OGLES2Context *ctx, GLuint program)
     }
     if (bindings)
         FreeVec(bindings);
-    if (!bind_image(p, im)) {
+    if (!bind_image(p, im, NULL)) {
         unlink_program(ctx, p);
         return;
     }
@@ -1411,7 +1556,7 @@ BOOL ogles2_program_image(struct OGLES2Program *p, const struct OGLES2Image *im)
 {
     memset(p, 0, sizeof(*p));
     p->kind = OGLES2_OBJ_PROGRAM;
-    if (!bind_image(p, im)) {
+    if (!bind_image(p, im, NULL)) {
         ogles2_program_builtin_free(p);
         return FALSE;
     }
@@ -1443,6 +1588,16 @@ void ogles2_glUseProgram(struct OGLES2Context *ctx, GLuint program)
         if (!p->linked) {
             ogles2_error(ctx, GL_INVALID_OPERATION);
             return;
+        }
+        if (p->image->backend) {
+            if (p->image->backend != ogles2_program_backend(ctx)) {
+                ogles2_error(ctx, GL_INVALID_OPERATION);
+                return;
+            }
+            if (!p->image->backend->use(ctx, p->image)) {
+                ogles2_error(ctx, GL_OUT_OF_MEMORY);
+                return;
+            }
         }
     }
     old = ctx->program;
@@ -1587,7 +1742,7 @@ void ogles2_glProgramBinaryOES(struct OGLES2Context *ctx, GLuint program, GLenum
         return;
     }
     unlink_program(ctx, p);
-    if (ctx->nvidia.board) {
+    if (ctx->nvidia.board || ogles2_program_backend(ctx)) {
         set_log(p, "The V3D program binary targets another GPU", 0);
         return;
     }
@@ -1617,7 +1772,7 @@ void ogles2_glProgramBinaryOES(struct OGLES2Context *ctx, GLuint program, GLenum
         set_log(p, "out of memory", 0);
         return;
     }
-    if (!bind_image(p, im)) {
+    if (!bind_image(p, im, NULL)) {
         unlink_program(ctx, p);
         return;
     }
@@ -1791,6 +1946,76 @@ static int type_shape(GLenum t, int *kind, int *comps, int *cols)
     default:              return 0;
     }
 }
+
+#ifdef OGLES2_HAVE_RTG3D
+/* The card's reflection locations identify the values in the command. The GL
+ * name space can assign different locations to the application's setters. */
+LONG ogles2_rtg_uniforms(struct OGLES2RTGDraw *owner, const struct OGLES2Program *p, struct RTG3DBindings *bind)
+{
+    const struct OGLES2Image *image = p->image;
+    ULONG words = 0, visible = 0;
+    for (unsigned i = 0; i < image->nuniforms; ++i) {
+        const struct OGLES2ImageUniform *u = &image->uniforms[i];
+        if (p->uniform_loc[i] == 0xffff)
+            continue;
+        int kind, components, columns;
+        if (!type_shape(u->type, &kind, &components, &columns) || (kind != K_SAMPLER && !u->nplaces))
+            return RTG3D_UNSUPPORTED;
+        words += (ULONG)components * columns * (u->array ? u->array : 1);
+        ++visible;
+    }
+    if (!visible)
+        return RTG3D_OK;
+    ULONG bytes = visible * sizeof(struct RTG3DUniform) + 4 * words;
+    if (bytes > owner->uniformCapacity) {
+        void *storage = AllocVec(bytes, MEMF_ANY);
+        if (!storage)
+            return RTG3D_NO_MEMORY;
+        if (owner->uniformStorage)
+            FreeVec(owner->uniformStorage);
+        owner->uniformStorage = storage;
+        owner->uniformCapacity = bytes;
+    }
+    struct RTG3DUniform *out = owner->uniformStorage;
+    ULONG *packed = (void *)(out + visible);
+    bind->uniforms = out;
+    for (unsigned i = 0; i < image->nuniforms; ++i) {
+        const struct OGLES2ImageUniform *u = &image->uniforms[i];
+        if (p->uniform_loc[i] == 0xffff)
+            continue;
+        int kind, components, columns;
+        type_shape(u->type, &kind, &components, &columns);
+        unsigned n = u->array ? u->array : 1;
+        if (kind == K_SAMPLER) {
+            out[bind->uniformCount++] = (struct RTG3DUniform){u->provider_location, n, 4UL * n, packed};
+            for (unsigned e = 0; e < n; ++e)
+                *packed++ = p->sampler_unit[p->uniform_loc[i] + e];
+            continue;
+        }
+        const struct OGLES2Place *place = &u->places[0];
+        out[bind->uniformCount++] = (struct RTG3DUniform){u->provider_location, n,
+            4UL * components * columns * n, packed};
+        for (unsigned e = 0; e < n; ++e) {
+            for (int c = 0; c < columns; ++c) {
+                ULONG at = place->offset + (ULONG)e * place->elem_stride + (ULONG)c * place->vec_stride;
+                if (at + components > image->cbuf_words[place->stage])
+                    return RTG3D_INVALID;
+                for (int j = 0; j < components; ++j) {
+                    ULONG w = p->cbuf[place->stage][at + j];
+                    if (kind == K_BOOL) {
+                        w = w != 0;
+                    } else if (place->int_as_float && kind == K_INT) {
+                        union { ULONG u; FLOAT f; } cv = {.u = w};
+                        w = (ULONG)(LONG)cv.f;
+                    }
+                    *packed++ = w;
+                }
+            }
+        }
+    }
+    return RTG3D_OK;
+}
+#endif
 
 static ULONG fbits(GLfloat f)
 {

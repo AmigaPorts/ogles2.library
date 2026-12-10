@@ -10,11 +10,12 @@
 #include <proto/utility.h>
 #include <libraries/ogles2.h>
 #include "ogles2_internal.h"
+#include "rtg_draw.h"
 
 /* A state-only (test) context has no surface: frame entries do nothing. */
 static BOOL has_surface(struct OGLES2Context *ctx)
 {
-    return ogles2_context_valid(ctx) && (ctx->v3d || ctx->nvidia.board);
+    return ogles2_context_valid(ctx) && (ctx->v3d || ctx->nvidia.board || (ctx->rtg_draw && ctx->rtg_draw->registry));
 }
 
 void ogles2_aglSwapBuffers(struct OGLES2Context *ctx)
@@ -26,6 +27,10 @@ void ogles2_aglSwapBuffers(struct OGLES2Context *ctx)
      * frame goes out at the refresh (display.c). */
     if (ctx->display.vsync && (ctx->display.own_screen || ctx->display.direct))
         ogles2_display_wait_refresh(&ctx->display);
+    if (ctx->rtg_draw && ctx->rtg_draw->registry) {
+        ogles2_rtg_present(ctx);
+        return;
+    }
     if (ctx->nvidia.board) {
         BOOL stored = ogles2_job_flush(ctx, TRUE);
         ogles2_display_wait_done(&ctx->display);
@@ -89,7 +94,9 @@ void ogles2_glFlush(struct OGLES2Context *ctx)
 {
     if (!has_surface(ctx))
         return;
-    if (nvidiaHasAsyncInterface(ctx->nvidia.card))
+    if (ctx->rtg_draw)
+        ogles2_rtg_enqueue(ctx->rtg_draw);
+    else if (nvidiaHasAsyncInterface(ctx->nvidia.card))
         ogles2_nvidia_enqueue(ctx);
     else
         ogles2_job_flush(ctx, FALSE);
@@ -97,6 +104,10 @@ void ogles2_glFlush(struct OGLES2Context *ctx)
 
 void ogles2_glFinish(struct OGLES2Context *ctx)
 {
+    if (has_surface(ctx) && ctx->rtg_draw) {
+        ogles2_rtg_finish(ctx);
+        return;
+    }
     if (has_surface(ctx)) {
         ogles2_job_flush(ctx, FALSE);
         ogles2_job_finish(ctx); /* a flush may leave its render running (M6) */
@@ -115,6 +126,8 @@ void ogles2_glReadPixels(struct OGLES2Context *ctx, GLint x, GLint y, GLsizei wi
     LONG x0, y0, x1, y1;
     ULONG stride, bpp, rgba_stride;
     UBYTE *rgba, *first;
+    BOOL rtg_readback = FALSE;
+    RTG3DHandle read_source = RTG3D_DEFAULT_DRAWABLE;
     BOOL ok = TRUE;
     if (!ogles2_context_valid(ctx))
         return;
@@ -144,11 +157,27 @@ void ogles2_glReadPixels(struct OGLES2Context *ctx, GLint x, GLint y, GLsizei wi
     y1 = y + height > (LONG)ctx->fb_h ? (LONG)ctx->fb_h : y + height;
     if (x0 >= x1 || y0 >= y1)
         return;
-    if (ctx->nvidia.board && ctx->draw_fb && !ogles2_nvidia_flush(ctx))
-        return;
-    if ((!ctx->nvidia.board || !ctx->draw_fb) && !ogles2_job_flush(ctx, FALSE))
-        return;
-    ogles2_job_finish(ctx);
+    if (ctx->rtg_draw) {
+        if (ctx->draw_fb) {
+            struct OGLES2Texture *attachment;
+            LONG status = ogles2_rtg_fbo_color(ctx, &attachment, &read_source);
+            if (status != RTG3D_OK) {
+                ogles2_error(ctx, status == RTG3D_NO_MEMORY ? GL_OUT_OF_MEMORY : GL_INVALID_OPERATION);
+                return;
+            }
+            rtg_readback = TRUE;
+        } else {
+            rtg_readback = (ctx->rtg_draw->caps.features & RTG3D_CAP_DRAWABLE_READBACK) != 0;
+            if (!rtg_readback && !ogles2_rtg_finish(ctx))
+                return;
+        }
+    } else {
+        if (ctx->nvidia.board && ctx->draw_fb && !ogles2_nvidia_flush(ctx))
+            return;
+        if ((!ctx->nvidia.board || !ctx->draw_fb) && !ogles2_job_flush(ctx, FALSE))
+            return;
+        ogles2_job_finish(ctx);
+    }
     bpp = type == GL_UNSIGNED_BYTE ? 4 : 2;
     stride = ((ULONG)width * bpp + ctx->pack_alignment - 1) & ~(ULONG)(ctx->pack_alignment - 1);
     first = (UBYTE *)pixels + (ULONG)(y0 - y) * stride + (ULONG)(x0 - x) * bpp;
@@ -164,7 +193,21 @@ void ogles2_glReadPixels(struct OGLES2Context *ctx, GLint x, GLint y, GLsizei wi
             return;
         }
     }
-    if (ctx->draw_fb)
+    if (rtg_readback) {
+        struct OGLES2RTGDraw *owner = ctx->rtg_draw;
+        ULONG row_bytes = (ULONG)(x1 - x0) * 4;
+        ULONG earlier_rows = (ULONG)(y1 - y0 - 1);
+
+        ok = rgba_stride >= row_bytes && (!earlier_rows || rgba_stride <= (~0UL - row_bytes) / earlier_rows);
+        if (ok) {
+            const struct RTG3DTransfer transfer = {.size = sizeof(transfer), .resource = read_source,
+                .x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0, .rowBytes = rgba_stride,
+                .byteCount = earlier_rows * rgba_stride + row_bytes, .data = rgba};
+
+            ok = ogles2_rtg_enqueue(owner) == RTG3D_OK &&
+                owner->binding.operations->readback(owner->binding.context, &transfer) == RTG3D_OK;
+        }
+    } else if (ctx->draw_fb)
         ok = ogles2_fbo_read(ctx, (int)x0, (int)y0, (int)(x1 - x0), (int)(y1 - y0), rgba, rgba_stride);
     else
         ok = ogles2_display_read(&ctx->display, (UWORD)x0, (UWORD)y0, (UWORD)(x1 - x0), (UWORD)(y1 - y0),
@@ -223,6 +266,10 @@ void ogles2_glClear(struct OGLES2Context *ctx, GLbitfield mask)
         return;
     if (mask & ~(GLbitfield)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)) {
         ogles2_error(ctx, GL_INVALID_VALUE);
+        return;
+    }
+    if (ctx->rtg_draw && ctx->rtg_draw->registry) {
+        if (ogles2_fb_ready(ctx)) ogles2_rtg_clear(ctx, mask);
         return;
     }
     if (ctx->nvidia.board) {
@@ -308,6 +355,10 @@ void ogles2_aglSetBitmap(struct OGLES2Context *ctx, struct BitMap *bitmap)
         return;
     if (bitmap == ctx->display.bitmap)
         return;
+    if (ctx->rtg_draw) {
+        ogles2_error(ctx, GL_INVALID_OPERATION);
+        return;
+    }
     if (!ogles2_nvidia_flush(ctx))
         return;
     if (ctx->v3d) {
@@ -358,6 +409,10 @@ static void set_window(struct OGLES2Context *ctx, struct Window *w)
         ogles2_job_finish(ctx);
     }
     old = ctx->display;
+    if (ctx->rtg_draw) {
+        ogles2_error(ctx, GL_INVALID_OPERATION);
+        return;
+    }
     if (!ogles2_display_set_window(&ctx->display, w))
         return;
     if (ctx->display.window == old.window && ctx->display.bitmap == old.bitmap &&

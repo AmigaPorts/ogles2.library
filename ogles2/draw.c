@@ -25,6 +25,9 @@
 #include <proto/exec.h>
 #include <string.h>
 #include "ogles2_internal.h"
+#ifdef OGLES2_HAVE_RTG3D
+#include "rtg_draw.h"
+#endif
 #include "v3d_context.h"
 #include "v3d_commands.h"
 #include "v3d_clbuf.h"
@@ -1728,6 +1731,12 @@ void ogles2_glDrawArrays(struct OGLES2Context *ctx, GLenum mode, GLint first, GL
     if (!ogles2_fb_ready(ctx)) /* GL_INVALID_FRAMEBUFFER_OPERATION */
         return;
     p = ctx->program;
+#ifdef OGLES2_HAVE_RTG3D
+    if (ctx->rtg_draw) {
+        ogles2_rtg_draw(ctx, mode, first, count, 0, NULL, 0);
+        return;
+    }
+#endif
     if (ctx->nvidia.board) {
         ogles2_nvidia_draw(ctx, p, mode, first, count, 0, NULL, 0, 1);
         return;
@@ -1768,11 +1777,21 @@ static void draw_elements(struct OGLES2Context *ctx, GLenum mode, GLsizei count,
     if (!ogles2_fb_ready(ctx))
         return;
     p = ctx->program;
-    if (!p || (!ctx->v3d && !ctx->nvidia.board) || count == 0)
+    if (!p || (!ctx->v3d && !ctx->nvidia.board && !ctx->rtg_draw) || count == 0)
         return;
+#ifdef OGLES2_HAVE_RTG3D
+    if (ctx->rtg_draw) {
+        ogles2_rtg_draw(ctx, mode, 0, count, type, indices, basevertex);
+        return;
+    }
+#endif
     {
         /* With an element buffer bound, `indices` is the offset into it. */
         BOOL bad;
+        if ((ULONG)count > 0xffffffffUL / index_size(type)) {
+            ogles2_error(ctx, GL_INVALID_OPERATION);
+            return;
+        }
         const void *in = ogles2_buffer_indices(ctx, (ULONG)indices,
                                                (ULONG)count * index_size(type), &bad);
         if (bad) {

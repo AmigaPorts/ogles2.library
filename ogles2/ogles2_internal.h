@@ -4,6 +4,7 @@
  * ogles2.library internals shared by the library's own files.
  */
 #include <exec/types.h>
+#include "nvidia_cache.h"
 #include "nvidia_batch.h"
 #include <exec/libraries.h>
 #include <exec/semaphores.h>
@@ -62,6 +63,8 @@ struct OGLES2FarName
 
 struct OGLES2Share
 {
+    struct NvidiaCompilerWorker *nvidia_worker;
+    struct NvidiaCompileCache nvidia_cache; /* CPU compiler results, share lifetime */
     ULONG members;                    /* contexts in the group */
     struct OGLES2Context *first;      /* the members, through share_next */
     struct OGLES2Texture **tex;       /* texture.c: by name */
@@ -248,6 +251,7 @@ struct OGLES2ImageUniform
     UBYTE nplaces;
     const struct OGLES2Place *places;
     ULONG sampler[2];     /* texture index in the vertex and fragment stage, ~0: none */
+    GLint provider_location;
 };
 
 /* A state variable (STAGE_PARAMS kind 2): four values the runtime computes. */
@@ -297,6 +301,7 @@ struct OGLES2Image
     char *vs_src, *fs_src;
     struct OGLES2Image *next;             /* the context's program cache (program.c) */
     struct NvidiaProgramHandle *nvidia_program;
+    const struct OGLES2ProgramBackend *backend;
 };
 
 /* GL shader and program objects share one name space (GLES 2.0 section 2.10). */
@@ -538,6 +543,7 @@ struct OGLES2Context
     struct OGLES2Target pend_tg;
     UBYTE marker_depth;             /* EXT_debug_marker: groups pushed (debug.c) */
     UBYTE job_discard;              /* EXT_discard_framebuffer: OGLES2_DISCARD_* the open job does not store */
+    struct OGLES2RTGDraw *rtg_draw;
     UBYTE job_noload;               /* and those it does not load (discarded before it began) */
 };
 
@@ -578,7 +584,7 @@ BOOL ogles2_state_dither(struct OGLES2Context *ctx); /* GL_DITHER enabled */
 /* ---- display (display.c) ---- */
 BOOL ogles2_display_libs_open(void);
 void ogles2_display_libs_close(void);
-BOOL ogles2_display_open(struct OGLES2Display *d, struct TagItem *tags, ULONG *why);
+BOOL ogles2_display_open(struct OGLES2Context *ctx, struct TagItem *tags, ULONG *why);
 void ogles2_display_close(struct OGLES2Display *d);
 BOOL ogles2_display_set_window(struct OGLES2Display *d, struct Window *w);
 void ogles2_display_drop(struct OGLES2Display *d);
@@ -719,6 +725,7 @@ BOOL ogles2_compile_program_a2c(const char *vs, const char *fs, const char *path
                                 ULONG log_size);
 /* One shader through the front end: 1 compiled, 0 GLSL errors (in log),
  * -1 the compiler could not be run. */
+void ogles2_nvidia_compiler_stop(struct OGLES2Share *share);
 BOOL ogles2_nvidia_compile_shader(struct OGLES2Context *ctx, const struct OGLES2Shader *shader, char **info);
 BOOL ogles2_nvidia_compile_linked(struct OGLES2Context *ctx, struct OGLES2Program *program,
                                 void **bundle, ULONG *size, char **info);

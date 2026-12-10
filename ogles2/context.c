@@ -12,10 +12,14 @@
 #include <proto/dos.h>
 #include <libraries/ogles2.h>
 #include "ogles2_internal.h"
+#include "rtg_draw.h"
+#include "program_backend.h"
 
 void ogles2_error(struct OGLES2Context *ctx, GLenum error)
 {
     if (ctx && ctx->error == GL_NO_ERROR) {
+        if (ctx->rtg_draw && ogles2_rtg_enqueue(ctx->rtg_draw) != RTG3D_OK)
+            return;
         if (ctx->nvidia_batch && !enqueueNvidiaDraws(ctx->nvidia_batch))
             error = GL_INVALID_OPERATION;
         ctx->error = error;
@@ -125,7 +129,7 @@ struct OGLES2Context *ogles2_aglCreateContext2(ULONG *errcode, struct TagItem *t
                                        : "OUTSIDE the GPU-visible RAM"));
             }
         }
-        if (!ogles2_display_open(&ctx->display, tags, &why))
+        if (!ogles2_display_open(ctx, tags, &why))
             goto fail_ctx;
         ctx->width = ctx->display.width;
         ctx->height = ctx->display.height;
@@ -158,12 +162,17 @@ struct OGLES2Context *ogles2_aglCreateContext2(ULONG *errcode, struct TagItem *t
         /* Choose the renderer by the owner of the actual display. Window
          * drawables must also keep their offscreen bitmap on that board. */
         struct BitMap *front = ctx->display.screen ? ctx->display.screen->RastPort.BitMap : ctx->display.bitmap;
-        enum NvidiaOwner owner = acquireNvidiaTarget(SysBase, front, &ctx->nvidia);
+        enum NvidiaOwner owner = ctx->rtg_draw ? NVIDIA_FOREIGN : acquireNvidiaTarget(SysBase, front, &ctx->nvidia);
         if (owner == NVIDIA_UNSUPPORTED) {
             why = OGLES2_CCE_UNSUPPORTED;
             goto fail_ctx;
         }
-        if (owner == NVIDIA_PROGRAMMABLE) {
+        if (ctx->rtg_draw) {
+            if (ctx->msaa || ((depth || stencil) && !(ctx->rtg_draw->caps.features & RTG3D_CAP_DEPTH_STENCIL))) {
+                why = OGLES2_CCE_UNSUPPORTED;
+                goto fail_ctx;
+            }
+        } else if (owner == NVIDIA_PROGRAMMABLE) {
             if (ctx->msaa || (stencil && !nvidiaHasStencilInterface(ctx->nvidia.card))) {
                 why = OGLES2_CCE_UNSUPPORTED;
                 goto fail_ctx;
@@ -188,7 +197,7 @@ struct OGLES2Context *ogles2_aglCreateContext2(ULONG *errcode, struct TagItem *t
             }
         }
     }
-    if (with && with->nvidia.board != ctx->nvidia.board) {
+    if (with && (with->nvidia.board != ctx->nvidia.board || with->rtg_draw || ctx->rtg_draw)) {
         why = OGLES2_CCE_BAD_TAGS;
         goto fail_ctx;
     }
@@ -223,6 +232,7 @@ struct OGLES2Context *ogles2_aglCreateContext2(ULONG *errcode, struct TagItem *t
     return ctx;
 
 fail_ctx:
+    ogles2_close_rtg(ctx);
     releaseNvidiaTarget(SysBase, &ctx->nvidia);
     ogles2_device_context_free(ctx->v3d);
     ogles2_display_close(&ctx->display);
@@ -246,7 +256,10 @@ static void unbindNvidia(struct OGLES2Context *ctx)
         *link = ctx->nvidia_next;
         ctx->nvidia_next = NULL;
         ctx->nvidia_task = NULL;
-        ogles2_job_flush(ctx, FALSE);
+        if (ctx->rtg_draw)
+            ogles2_rtg_enqueue(ctx->rtg_draw);
+        else
+            ogles2_job_flush(ctx, FALSE);
     }
 }
 
@@ -265,6 +278,8 @@ void ogles2_aglDestroyContext(struct OGLES2Context *ctx)
         unbindNvidia(ctx);
         ReleaseSemaphore(&OGLES2LibBase->lock);
     }
+    if (ctx->rtg_draw)
+        ogles2_rtg_finish(ctx);
     ogles2_nvidia_flush(ctx);
     freeNvidiaDrawBatch(ctx->nvidia_batch);
     ctx->nvidia_batch = NULL;
@@ -273,6 +288,9 @@ void ogles2_aglDestroyContext(struct OGLES2Context *ctx)
     ogles2_draw_free(ctx);
     ogles2_job_free(ctx);
     ogles2_trace(ctx, "aglDestroyContext: draw and job state freed", -1, 0);
+    const struct OGLES2ProgramBackend *backend = ogles2_program_backend(ctx);
+    if (backend && backend->releaseContext)
+        backend->releaseContext(ctx);
     ogles2_objects_free(ctx);
     ogles2_trace(ctx, "aglDestroyContext: programs and shaders freed", -1, 0);
     ogles2_fbo_free(ctx); /* before the textures: renderbuffers' colour storage is theirs */
@@ -286,13 +304,14 @@ void ogles2_aglDestroyContext(struct OGLES2Context *ctx)
     ogles2_share_leave(ctx);
     if (group)
         ReleaseSemaphore(group);
-    if (ctx->v3d || ctx->nvidia.board) {
+    if (ctx->v3d || ctx->nvidia.board || (ctx->rtg_draw && ctx->rtg_draw->registry)) {
         ObtainSemaphore(&OGLES2LibBase->lock);
         OGLES2LibBase->contexts--;
         if (OGLES2LibBase->pend_ctx == ctx) /* ogles2_job_discard waited for it */
             OGLES2LibBase->pend_ctx = 0;
         ReleaseSemaphore(&OGLES2LibBase->lock);
     }
+    ogles2_close_rtg(ctx);
     if (ctx->nvidia.board) {
         if (!storeNvidiaTarget(&ctx->nvidia))
             ogles2_log("aglDestroyContext: could not resolve the NVIDIA drawable");
@@ -341,7 +360,8 @@ void ogles2_aglDestroyContext(struct OGLES2Context *ctx)
 
 void ogles2_aglMakeCurrent(struct OGLES2Context *ctx)
 {
-    BOOL track = ogles2_context_valid(ctx) && nvidiaHasBatchInterface(ctx->nvidia.card);
+    BOOL track = ogles2_context_valid(ctx) &&
+        ((ctx->rtg_draw && ctx->rtg_draw->registry) || nvidiaHasBatchInterface(ctx->nvidia.card));
     if (!track && !OGLES2LibBase->nvidia_current)
         return;
 
@@ -369,7 +389,10 @@ GLenum ogles2_glGetError(struct OGLES2Context *ctx)
     GLenum e;
     if (!ogles2_context_valid(ctx))
         return GL_NO_ERROR;
-    ogles2_nvidia_enqueue(ctx);
+    if (ctx->rtg_draw)
+        ogles2_rtg_enqueue(ctx->rtg_draw);
+    else
+        ogles2_nvidia_enqueue(ctx);
     e = ctx->error;
     ctx->error = GL_NO_ERROR;
     return e;
@@ -383,6 +406,8 @@ const GLubyte *ogles2_glGetString(struct OGLES2Context *ctx, GLenum name)
     case GL_VENDOR:
         return (const GLubyte *)"ogles2.library";
     case GL_RENDERER:
+        if (ctx->rtg_draw && ctx->rtg_draw->registry)
+            return (const GLubyte *)"Picasso96 RTG3D";
         return (const GLubyte *)(ctx->nvidia.board ? "NVIDIA GM206" : ogles2_device_renderer());
     case GL_VERSION: /* must begin "OpenGL ES 2.0" (plan section 7.10) */
         return (const GLubyte *)"OpenGL ES 2.0 ogles2.library 1.3";
