@@ -41,6 +41,7 @@
 #include <proto/utility.h>
 #include <libraries/ogles2.h>
 #include "ogles2_internal.h"
+#include "rtg_draw.h"
 
 #define NO_MODE ((ULONG)INVALID_ID)
 
@@ -445,8 +446,9 @@ void ogles2_display_close(struct OGLES2Display *d)
     memset(d, 0, sizeof(*d));
 }
 
-BOOL ogles2_display_open(struct OGLES2Display *d, struct TagItem *tags, ULONG *why)
+BOOL ogles2_display_open(struct OGLES2Context *ctx, struct TagItem *tags, ULONG *why)
 {
+    struct OGLES2Display *d = &ctx->display;
     struct Window *window = (struct Window *)GetTagData(OGLES2_CCT_WINDOW, 0, tags);
     struct BitMap *bitmap = (struct BitMap *)GetTagData(OGLES2_CCT_BITMAP, 0, tags);
     ULONG mode = GetTagData(OGLES2_CCT_MODEID, NO_MODE, tags);
@@ -484,8 +486,16 @@ BOOL ogles2_display_open(struct OGLES2Display *d, struct TagItem *tags, ULONG *w
         ok = open_own_window(d);
     }
     if (ok)
-        ok = d->width >= 1 && d->height >= 1 && d->width <= 4096 && d->height <= 4096 &&
-             probe_bitmap(d);
+        ok = d->width >= 1 && d->height >= 1 && d->width <= 4096 && d->height <= 4096;
+    if (ok) {
+        LONG rc = ogles2_open_rtg(ctx);
+        if (rc == RTG3D_NO_PROVIDER) {
+            ok = probe_bitmap(d);
+        } else if (rc != RTG3D_OK) {
+            *why = rc == RTG3D_NO_MEMORY ? OGLES2_CCE_NOMEM : OGLES2_CCE_UNSUPPORTED;
+            ok = FALSE;
+        }
+    }
     if (!ok) {
         ogles2_display_close(d);
         return FALSE;

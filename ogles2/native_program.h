@@ -31,7 +31,12 @@ struct OGLES2NativeReflection {
 
 struct OGLES2NativeImage {
     struct OGLES2Image image;
+    struct OGLES2RTGDraw *rtg_owner;
+    ULONG rtg_handle;
     struct Library *card;
+    void *binary;
+    ULONG bytes;
+    struct OGLES2Share *share;
     UBYTE location[OGLES2_MAX_VERTEX_ATTRIBS];
 };
 

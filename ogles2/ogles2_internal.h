@@ -251,6 +251,7 @@ struct OGLES2ImageUniform
     UBYTE nplaces;
     const struct OGLES2Place *places;
     ULONG sampler[2];     /* texture index in the vertex and fragment stage, ~0: none */
+    GLint provider_location;
 };
 
 /* A state variable (STAGE_PARAMS kind 2): four values the runtime computes. */
@@ -300,6 +301,7 @@ struct OGLES2Image
     char *vs_src, *fs_src;
     struct OGLES2Image *next;             /* the context's program cache (program.c) */
     struct NvidiaProgramHandle *nvidia_program;
+    const struct OGLES2ProgramBackend *backend;
 };
 
 /* GL shader and program objects share one name space (GLES 2.0 section 2.10). */
@@ -541,6 +543,10 @@ struct OGLES2Context
     struct OGLES2Target pend_tg;
     UBYTE marker_depth;             /* EXT_debug_marker: groups pushed (debug.c) */
     UBYTE job_discard;              /* EXT_discard_framebuffer: OGLES2_DISCARD_* the open job does not store */
+    const struct Intel3DInterface *intel_api;
+    struct Intel3DContext *intel_context;
+    struct IntelProgramInstance *intel_programs;
+    struct OGLES2RTGDraw *rtg_draw;
     UBYTE job_noload;               /* and those it does not load (discarded before it began) */
 };
 
@@ -581,7 +587,7 @@ BOOL ogles2_state_dither(struct OGLES2Context *ctx); /* GL_DITHER enabled */
 /* ---- display (display.c) ---- */
 BOOL ogles2_display_libs_open(void);
 void ogles2_display_libs_close(void);
-BOOL ogles2_display_open(struct OGLES2Display *d, struct TagItem *tags, ULONG *why);
+BOOL ogles2_display_open(struct OGLES2Context *ctx, struct TagItem *tags, ULONG *why);
 void ogles2_display_close(struct OGLES2Display *d);
 BOOL ogles2_display_set_window(struct OGLES2Display *d, struct Window *w);
 void ogles2_display_drop(struct OGLES2Display *d);

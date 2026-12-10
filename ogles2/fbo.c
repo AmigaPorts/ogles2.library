@@ -29,6 +29,7 @@
 #include <proto/exec.h>
 #include <string.h>
 #include "ogles2_internal.h"
+#include "rtg_draw.h"
 #include "v3d_context.h"
 #include "v3d_frame.h"
 #include "v3d_hw.h"
@@ -643,6 +644,9 @@ void ogles2_glRenderbufferStorage(struct OGLES2Context *ctx, GLenum target, GLen
                                      internalformat == GL_DEPTH_COMPONENT16 ? 2 : 4,
                                      &rb->nvidia_depth_raw, &rb->nvidia_depth);
         }
+    } else if (width && height && ctx->rtg_draw && internalformat == GL_RGBA8_OES) {
+        rb->color = ogles2_texture_hidden(ctx, width, height, GL_RGBA, GL_UNSIGNED_BYTE);
+        ok = rb->color != NULL;
     } else if (width && height && ctx->v3d) {
         if (is_color(internalformat)) {
             GLenum f = internalformat == GL_RGB565 || internalformat == GL_RGB8_OES ? GL_RGB : GL_RGBA;
@@ -935,6 +939,18 @@ static GLenum status_of(struct OGLES2Context *ctx, struct OGLES2Framebuffer *fb)
      * packed one (D16 or a depth texture, and S8). */
     if (d->type != GL_NONE && s->type != GL_NONE && (packed(d) || packed(s)) && !same_image(d, s))
         return GL_FRAMEBUFFER_UNSUPPORTED;
+    if (ctx->rtg_draw) {
+        const struct OGLES2Attachment *color = &fb->att[ATT_COLOR];
+        const struct RTG3DCaps *caps = &ctx->rtg_draw->caps;
+        const struct OGLES2Texture *texture = color->type == GL_RENDERBUFFER ? color->rb->color : color->tex;
+        if (!(caps->features & RTG3D_CAP_IMAGE_TARGET) || ctx->share_lock ||
+            n != 1 || w0 > caps->maxImageWidth || h0 > caps->maxImageHeight ||
+            (color->type == GL_TEXTURE && (color->face || color->level)) ||
+            (color->type == GL_RENDERBUFFER && color->rb->format != GL_RGBA8_OES) ||
+            !texture || !ogles2_rtg_renderable_texture(texture))
+            return GL_FRAMEBUFFER_UNSUPPORTED;
+    }
+
     if (ctx->nvidia.board) {
         const struct OGLES2Attachment *color = &fb->att[ATT_COLOR];
         struct OGLES2Texture *texture = color->type == GL_RENDERBUFFER ? color->rb->color : color->tex;
@@ -949,6 +965,17 @@ static GLenum status_of(struct OGLES2Context *ctx, struct OGLES2Framebuffer *fb)
                 return GL_FRAMEBUFFER_UNSUPPORTED;
     }
     return GL_FRAMEBUFFER_COMPLETE;
+}
+
+LONG ogles2_rtg_fbo_color(struct OGLES2Context *ctx, struct OGLES2Texture **texture, RTG3DHandle *handle)
+{
+    struct OGLES2Framebuffer *framebuffer = ctx->draw_fb;
+    if (!framebuffer || status_of(ctx, framebuffer) != GL_FRAMEBUFFER_COMPLETE)
+        return RTG3D_UNSUPPORTED;
+
+    const struct OGLES2Attachment *color = &framebuffer->att[ATT_COLOR];
+    *texture = color->type == GL_RENDERBUFFER ? color->rb->color : color->tex;
+    return ogles2_rtg_color_image(ctx->rtg_draw, *texture, handle);
 }
 
 GLenum ogles2_glCheckFramebufferStatus(struct OGLES2Context *ctx, GLenum target)

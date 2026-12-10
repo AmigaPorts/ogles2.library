@@ -4,13 +4,14 @@ project(ogles2.library VERSION 1.3 LANGUAGES C ASM)
 
 set(CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(CPM-init)
-
 if(NOT TARGET rtg3d)
     CPMGetPackage(rtg3d.library)
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 include(NvidiaProgram)
+find_path(INTEL_PROGRAM_INCLUDE_DIR intelgfx/program.h)
+find_library(INTEL_PROGRAM_LIBRARY intelgfx_program HINTS "${INTEL_PROGRAM_INCLUDE_DIR}/../lib")
 option(OGLES2_BUILD_TESTS "Build AmigaOS ABI and smoke tests" ON)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
@@ -27,6 +28,12 @@ set(ogles2_sources
     ogles2/draw.c ogles2/v3dp.c ogles2/blake3.c ogles2/texture.c ogles2/buffer.c
     ogles2/compiler.c ogles2/etc1.c ogles2/fbo.c ogles2/copy.c ogles2/share.c ogles2/debug.c
 )
+if(INTEL_PROGRAM_INCLUDE_DIR AND INTEL_PROGRAM_LIBRARY)
+    list(APPEND ogles2_sources ogles2/intel_program.c)
+endif()
+if(TARGET rtg3d)
+    list(APPEND ogles2_sources ogles2/rtg_draw.c ogles2/rtg_owner.c ogles2/rtg_program.c)
+endif()
 set(ogles2_outputs
     include/libraries/ogles2_dispatch.h include/proto/ogles2.h ogles2/ogles2_api.h
     ogles2/dispatch_table.c ogles2/stubs.c client/agl_gen.c client/procaddr.c tests/abi_layout.c
@@ -69,6 +76,15 @@ target_compile_options(ogles2_resident PRIVATE ${ogles2_cpu} -O2 -fno-strict-ali
 target_link_options(ogles2_resident PRIVATE ${ogles2_cpu} -nostdlib -nostartfiles -nodefaultlibs
     "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/ogles2.library.map")
 target_link_libraries(ogles2_resident PRIVATE rtg3d ogles2 ogles2_v3dcore ogles_nvidia_program gcc)
+if(INTEL_PROGRAM_INCLUDE_DIR AND INTEL_PROGRAM_LIBRARY)
+    target_compile_definitions(ogles2_resident PRIVATE OGLES2_HAVE_INTEL)
+    target_include_directories(ogles2_resident PRIVATE "${INTEL_PROGRAM_INCLUDE_DIR}")
+    target_link_libraries(ogles2_resident PRIVATE "${INTEL_PROGRAM_LIBRARY}")
+endif()
+
+if(TARGET rtg3d)
+    target_compile_definitions(ogles2_resident PRIVATE OGLES2_HAVE_RTG3D)
+endif()
 
 set(ogles2_binary "${CMAKE_CURRENT_BINARY_DIR}/Libs/ogles2.library")
 add_custom_command(OUTPUT "${ogles2_binary}"
@@ -136,3 +152,23 @@ install(FILES release/GettingStarted.txt DESTINATION Developer/ogles2)
 install(FILES LICENSE DESTINATION Developer/ogles2)
 install(DIRECTORY licences/ DESTINATION Developer/ogles2/licences)
 install(DIRECTORY "${ogles2_mesa_notices}" DESTINATION Developer/ogles2/licences)
+
+
+
+option(OGLES2_TEST_ORPHAN_POOL "Enable the isolated RTG3D orphan-pool candidate" ON)
+target_compile_definitions(ogles2_resident PRIVATE OGLES2_RTG_ORPHAN_POOL=$<BOOL:${OGLES2_TEST_ORPHAN_POOL}>)
+
+add_executable(RTGDepthCheck tests/rtg_depth.c)
+target_compile_options(RTGDepthCheck PRIVATE ${ogles2_cpu})
+target_link_options(RTGDepthCheck PRIVATE ${ogles2_cpu})
+target_link_libraries(RTGDepthCheck PRIVATE ogles2_client)
+
+add_executable(RTGGLES2Check tests/rtg_owner.c)
+target_compile_options(RTGGLES2Check PRIVATE ${ogles2_cpu})
+target_link_options(RTGGLES2Check PRIVATE ${ogles2_cpu})
+target_link_libraries(RTGGLES2Check PRIVATE rtg3d ogles2_client)
+
+add_executable(RTGGLES2NamedPixels EXCLUDE_FROM_ALL tests/rtg_named_pixels.c)
+target_compile_options(RTGGLES2NamedPixels PRIVATE ${ogles2_cpu})
+target_link_options(RTGGLES2NamedPixels PRIVATE ${ogles2_cpu})
+target_link_libraries(RTGGLES2NamedPixels PRIVATE ogles2_client)
