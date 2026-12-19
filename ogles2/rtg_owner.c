@@ -10,6 +10,7 @@
 #include <proto/Picasso96.h>
 #include <intuition/intuition.h>
 #include <string.h>
+#include <rtg3d/window.h>
 
 enum { OGLES2_RTG_BATCH_DRAWS = 24 };
 
@@ -29,9 +30,6 @@ struct OGLES2RTGBatch {
     ULONG count;
 };
 
-/* Window presentation uses an intermediate bitmap so graphics.library can
- * clip the final blit to the visible window. The owner needs a destination
- * bitmap on the same board, including when Workbench is in RGB565. */
 static APTR bitmapBoard(struct Library *P96Base, struct BitMap *bm)
 {
     struct RenderInfo surface;
@@ -67,35 +65,6 @@ BOOL ogles2_display_v3d_target(struct OGLES2Display *d)
     return TRUE;
 }
 
-static BOOL prepareWindow(struct OGLES2Display *d)
-{
-    if (!d->window || d->direct)
-        return TRUE;
-    struct Library *P96Base = OpenLibrary("Picasso96API.library", 2);
-    if (!P96Base)
-        return FALSE;
-    struct BitMap *front = d->screen->RastPort.BitMap;
-    APTR owner = bitmapBoard(P96Base, front);
-    BOOL ok = owner && d->own_bitmap && bitmapBoard(P96Base, d->bitmap) == owner;
-    if (!ok && owner) {
-        struct BitMap *bm = AllocBitMap(d->width, d->height, GetBitMapAttr(front, BMA_DEPTH), BMF_DISPLAYABLE, front);
-        if (bm && bitmapBoard(P96Base, bm) == owner) {
-            if (d->own_bitmap)
-                FreeBitMap(d->bitmap);
-            d->private_window = FALSE;
-            d->own_bitmap = TRUE;
-            d->bitmap = bm;
-            InitRastPort(&d->rastport);
-            d->rastport.BitMap = bm;
-            ok = TRUE;
-        } else if (bm) {
-            FreeBitMap(bm);
-        }
-    }
-    CloseLibrary(P96Base);
-    return ok;
-}
-
 LONG ogles2_open_rtg(struct OGLES2Context *ctx)
 {
     const struct OGLES2Display *d = &ctx->display;
@@ -120,8 +89,12 @@ LONG ogles2_open_rtg(struct OGLES2Context *ctx)
         if (!rc && (!owner->caps.maxColorAttachments || info.drawableWidth > owner->caps.maxImageWidth ||
             info.drawableHeight > owner->caps.maxImageHeight))
             rc = RTG3D_UNSUPPORTED;
-        if (!rc && !prepareWindow(&ctx->display))
-            rc = RTG3D_UNSUPPORTED;
+        if (!rc && d->window && !d->direct) {
+            owner->window = rtg3dAllocWindow(d->window, &owner->binding, owner->caps.features, d->width, d->height);
+            if (!owner->window) {
+                rc = RTG3D_NO_MEMORY;
+            }
+        }
         if (!rc) {
             owner->program = ogles2_rtg_program;
             owner->ctx = ctx;
@@ -166,6 +139,7 @@ void ogles2_close_rtg(struct OGLES2Context *ctx)
     }
     ogles2_log("RTG3D rendering: submitted %lu rejected %lu frontend rejected %lu presented %lu present failures %lu",
         owner->submitted, owner->rejected, owner->frontRejected, owner->presented, owner->presentFailed);
+    rtg3dFreeWindow(owner->window);
     ogles2_rtg_drop_images(owner);
     RTG3DClose(&owner->binding);
     ctx->rtg_draw = NULL;
@@ -474,6 +448,22 @@ void ogles2_rtg_present(struct OGLES2Context *ctx)
     struct OGLES2RTGDraw *owner = ctx->rtg_draw;
     if (ogles2_rtg_enqueue(owner) != RTG3D_OK)
         return;
+    if (owner->window) {
+        if (ctx->display.vsync) {
+            WaitTOF();
+        }
+        LONG result = rtg3dPresentWindow(owner->window, &owner->lastFence);
+        if (result != RTG3D_OK) {
+            if (!owner->presentFailed++) {
+                ogles2_log("RTG3D first window presentation failure status %ld", result);
+            }
+            ogles2_error(ctx, GL_INVALID_OPERATION);
+            return;
+        }
+        ++owner->presented;
+        ++ctx->frames;
+        return;
+    }
     struct RTG3DPresentInfo present = {.size = sizeof(present), .bitmap = ctx->display.bitmap,
         .sourceRect = {0, 0, ctx->width, ctx->height}, .after = owner->lastFence};
     RTG3DFence fence = 0;
@@ -494,10 +484,5 @@ void ogles2_rtg_present(struct OGLES2Context *ctx)
     }
     ++owner->presented;
     rememberFence(owner, fence);
-    if (ctx->display.own_bitmap) {
-        /* ClipBlit consumes the intermediate image and needs the copy completed. */
-        if (!ogles2_rtg_finish(ctx)) return;
-        ogles2_display_present(&ctx->display);
-    }
     ++ctx->frames;
 }

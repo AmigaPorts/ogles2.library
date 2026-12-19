@@ -162,7 +162,13 @@ struct OGLES2Context *ogles2_aglCreateContext2(ULONG *errcode, struct TagItem *t
         /* Choose the renderer by the owner of the actual display. Window
          * drawables must also keep their offscreen bitmap on that board. */
         if (ctx->rtg_draw) {
-            if (ctx->msaa || ((depth || stencil) && !(ctx->rtg_draw->caps.features & RTG3D_CAP_DEPTH_STENCIL))) {
+            if (ctx->msaa) {
+                ogles2_log("RTG3D: 4x MSAA is unavailable on this drawable");
+                why = OGLES2_CCE_UNSUPPORTED;
+                goto fail_ctx;
+            }
+            if ((depth || stencil) && !(ctx->rtg_draw->caps.features & RTG3D_CAP_DEPTH_STENCIL)) {
+                ogles2_log("RTG3D: provider lacks depth/stencil support");
                 why = OGLES2_CCE_UNSUPPORTED;
                 goto fail_ctx;
             }

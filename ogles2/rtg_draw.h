@@ -40,6 +40,7 @@ struct OGLES2RTGDraw {
     struct OGLES2Context *ctx;
     struct OGLES2RTGBatch *batch;
     struct Library *registry;
+    struct RTG3DWindow *window;
     struct RTG3DCaps caps;
     struct RTG3DTarget target;
     RTG3DHandle (*program)(APTR context, const struct OGLES2Program *program);
