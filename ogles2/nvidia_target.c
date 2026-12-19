@@ -58,14 +58,6 @@ enum NvidiaOwner acquireNvidiaTarget(struct ExecBase* SysBase, struct BitMap* bi
     return NVIDIA_PROGRAMMABLE;
 }
 
-BOOL nvidiaOwnsDrawable(struct ExecBase* SysBase, struct BitMap* bitmap)
-{
-    struct NvidiaTarget target = {0};
-    enum NvidiaOwner owner = acquireNvidiaTarget(SysBase, bitmap, &target);
-    releaseNvidiaTarget(SysBase, &target);
-    return owner != NVIDIA_FOREIGN;
-}
-
 BOOL ownsNvidiaBitmap(const struct NvidiaTarget* target, struct BitMap* bitmap)
 {
     if (!target->board)

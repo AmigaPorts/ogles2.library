@@ -93,6 +93,7 @@ static void warn_if_minigl_open(void)
 #define MAX_RAM_RANGES 8
 static ULONG ram_lo[MAX_RAM_RANGES], ram_hi[MAX_RAM_RANGES]; /* [lo, hi) */
 static int ram_ranges;
+static ULONG vc4_base, vc4_size;
 
 static ULONG cells(APTR DeviceTreeBase, APTR key, const char *name, ULONG dflt)
 {
@@ -108,6 +109,21 @@ static void read_ram_ranges(void)
     ULONG ac, sc;
     if (!DeviceTreeBase || !(root = DT_OpenKey("/")))
         return;
+
+    /* Emu68 reserves VideoCore.card's framebuffer separately from RAM. */
+    APTR key = DT_OpenKey("/emu68");
+    if (key) {
+        APTR prop = DT_FindProperty(key, "vc4-mem");
+        if (prop && DT_GetPropLen(prop) >= 2 * sizeof(ULONG)) {
+            const ULONG *range = DT_GetPropValue(prop);
+            if (range && range[0] && range[1] <= ~0UL - range[0]) {
+                vc4_base = range[0];
+                vc4_size = range[1];
+            }
+        }
+        DT_CloseKey(key);
+    }
+
     ac = cells(DeviceTreeBase, root, "#address-cells", 2);
     sc = cells(DeviceTreeBase, root, "#size-cells", 1);
     while ((child = DT_GetChild(root, child))) {
@@ -160,6 +176,26 @@ BOOL ogles2_device_gpu_reachable(ULONG addr, ULONG size)
         if (addr >= ram_lo[i] && addr + size <= ram_hi[i] && addr + size >= addr)
             return TRUE;
     return FALSE;
+}
+
+APTR ogles2_device_vc4_base(void)
+{
+    return (APTR)vc4_base;
+}
+
+/* A locked RTG address may be PCI VRAM. Require a known V3D range
+ * before putting it in a tile load or store command. */
+BOOL ogles2_device_target_reachable(ULONG addr, ULONG size)
+{
+    if (!addr || !size || size > ~0UL - addr) {
+        return FALSE;
+    }
+
+    if (addr >= vc4_base && size <= vc4_size && addr - vc4_base <= vc4_size - size) {
+        return TRUE;
+    }
+
+    return ram_ranges && ogles2_device_gpu_reachable(addr, size);
 }
 
 /* Logs each exec memory region and whether the GPU can reach it. */

@@ -33,7 +33,6 @@ struct NvidiaTarget {
  * to another GPU when both are installed. */
 enum NvidiaOwner { NVIDIA_FOREIGN, NVIDIA_UNSUPPORTED, NVIDIA_PROGRAMMABLE };
 enum NvidiaOwner acquireNvidiaTarget(struct ExecBase*, struct BitMap*, struct NvidiaTarget*);
-BOOL nvidiaOwnsDrawable(struct ExecBase*, struct BitMap*);
 void releaseNvidiaTarget(struct ExecBase*, struct NvidiaTarget*);
 BOOL ownsNvidiaBitmap(const struct NvidiaTarget*, struct BitMap*);
 BOOL resizeNvidiaTarget(struct NvidiaTarget*, struct BitMap*, UWORD width, UWORD height, UBYTE depth_bits);

@@ -45,6 +45,28 @@ static APTR bitmapBoard(struct Library *P96Base, struct BitMap *bm)
     return board;
 }
 
+/* A missing provider does not make another card's display a V3D target.
+ * Check the screen owner even when the window renders to a RAM bitmap. */
+BOOL ogles2_display_v3d_target(struct OGLES2Display *d)
+{
+    struct Library *P96Base = OpenLibrary("Picasso96API.library", 2);
+    if (P96Base) {
+        struct BitMap *front = d->screen ? d->screen->RastPort.BitMap : d->bitmap;
+        APTR owner = bitmapBoard(P96Base, front);
+        CloseLibrary(P96Base);
+
+        if (owner && owner != ogles2_device_vc4_base()) {
+            return FALSE;
+        }
+    }
+
+    if (d->private_window || !ogles2_display_lock(d)) {
+        return FALSE;
+    }
+    ogles2_display_unlock(d);
+    return TRUE;
+}
+
 static BOOL prepareWindow(struct OGLES2Display *d)
 {
     if (!d->window || d->direct)
