@@ -3,9 +3,103 @@
 #include <proto/exec.h>
 #include <proto/ogles2.h>
 #include <GLES2/gl2ext.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static GLuint compileShader(GLenum type, const char *source)
+{
+    GLuint shader = glCreateShader(type);
+    glShaderSource(shader, 1, &source, NULL);
+    glCompileShader(shader);
+    return shader;
+}
+
+static BOOL clientArrays(void)
+{
+    GLuint vs = compileShader(GL_VERTEX_SHADER,
+        "attribute vec2 p; attribute vec4 col; varying vec4 c;"
+        "void main(){gl_Position=vec4(p,0.0,1.0);c=col;}");
+    GLuint fs = compileShader(GL_FRAGMENT_SHADER,
+        "precision mediump float; varying vec4 c; void main(){gl_FragColor=c;}");
+    GLuint program = glCreateProgram();
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "p");
+    glBindAttribLocation(program, 1, "col");
+    glLinkProgram(program);
+    glUseProgram(program);
+    glViewport(0, 0, 16, 16);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+
+    struct Vertex {
+        GLfloat xy[2], unused[4];
+        GLubyte rgba[4];
+    } vertices[9];
+    GLuint buffers[2];
+    glGenBuffers(2, buffers);
+
+    /* Nonzero first, sparse client indices, element buffer with an offset,
+     * then the same indices with a mixture of client and buffered attributes. */
+    BOOL ok = TRUE;
+    for (unsigned test = 0; test < 4; ++test) {
+        GLushort indices[] = {0, 2, 5, 8};
+        unsigned first = test ? 2 : 3;
+        unsigned step = test ? 3 : 1;
+        memset(vertices, 0, sizeof(vertices));
+        for (unsigned j = 0; j < 3; ++j) {
+            struct Vertex *a = &vertices[first + j * step];
+            a->xy[0] = j == 1 ? 3 : -1;
+            a->xy[1] = j == 2 ? 3 : -1;
+            a->rgba[test % 2] = 255;
+            a->rgba[3] = 255;
+        }
+
+        glClearColor(0, 0, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(struct Vertex), vertices[0].xy);
+        if (test == 3) {
+            glBindBuffer(GL_ARRAY_BUFFER, buffers[0]);
+            glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+        }
+        glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(struct Vertex),
+            test == 3 ? (void *)offsetof(struct Vertex, rgba) : vertices[0].rgba);
+
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        if (test >= 2) {
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+        }
+        if (test == 0) {
+            glDrawArrays(GL_TRIANGLES, first, 3);
+        } else {
+            glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT,
+                test >= 2 ? (void *)sizeof(GLushort) : &indices[1]);
+        }
+
+        /* The queued draw must be independent of both source arrays now. */
+        memset(vertices, 0, sizeof(vertices));
+        memset(indices, 0, sizeof(indices));
+        GLubyte pixel[4] = {0};
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        if (glGetError() || pixel[test % 2] != 255 || pixel[1 - test % 2] || pixel[2] || pixel[3] != 255) {
+            printf("Client array case %u failed\n", test);
+            ok = FALSE;
+        }
+    }
+
+    glDisableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
+    glDeleteBuffers(2, buffers);
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteShader(fs);
+    glDeleteShader(vs);
+    return ok;
+}
 
 int main(int argc, char **argv)
 {
@@ -39,6 +133,10 @@ int main(int argc, char **argv)
         puts("Shared provider was not selected");
         goto done;
     }
+    if (!clientArrays()) {
+        goto done;
+    }
+
     GLuint texture = 0, framebuffer = 0;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);

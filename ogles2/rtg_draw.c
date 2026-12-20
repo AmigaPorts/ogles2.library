@@ -3,6 +3,7 @@
 #include "rtg_draw.h"
 #include <exec/memory.h>
 #include <proto/exec.h>
+#include <stdint.h>
 #include <string.h>
 
 struct OGLES2RTGBuffer {
@@ -215,6 +216,169 @@ static LONG constantAttrib(struct OGLES2Context *ctx, unsigned slot, struct RTG3
     return RTG3D_OK;
 }
 
+static ULONG elementBytes(GLenum type, ULONG size)
+{
+    switch (type) {
+        case GL_BYTE:
+        case GL_UNSIGNED_BYTE:
+            return size;
+        case GL_SHORT:
+        case GL_UNSIGNED_SHORT:
+            return size * 2;
+        case GL_FIXED:
+        case GL_FLOAT:
+            return size * 4;
+        default:
+            return 0;
+    }
+}
+
+static ULONG clientIndex(const UBYTE *data, ULONG width)
+{
+    if (width == 1) {
+        return *data;
+    }
+    if (width == 2) {
+        UWORD word;
+        memcpy(&word, data, sizeof(word));
+        return word;
+    }
+    ULONG value;
+    memcpy(&value, data, sizeof(value));
+    return value;
+}
+
+/* Client arrays may change as soon as the draw returns. Snapshot the referenced
+ * elements and indices in one buffer owned by this command until submission.
+ * Sparse indices must not cause reads from the gaps between vertices. */
+static LONG snapshotArrays(struct OGLES2Context *ctx, struct RTG3DDraw *draw,
+    struct RTG3DVertexAttrib *attrs, const void *indices, RTG3DHandle *buffer)
+{
+    ULONG count = draw->count;
+    ULONG low = 0, high = count - 1;
+    ULONG width = 0, bytes = 0;
+    ULONG first = draw->first;
+    const UBYTE *values = NULL;
+    if (draw->indexType) {
+        width = draw->indexType == GL_UNSIGNED_INT ? 4 : draw->indexType == GL_UNSIGNED_SHORT ? 2 : 1;
+        if (count > ~0UL / width) {
+            return RTG3D_INVALID;
+        }
+        bytes = count * width;
+        BOOL bad;
+        values = ogles2_buffer_indices(ctx, (ULONG)indices, bytes, &bad);
+        if (!values) {
+            if (bad || !indices || (ULONG)indices > ~0UL - (bytes - 1)) {
+                return RTG3D_INVALID;
+            }
+            values = indices;
+        }
+
+        low = ~0UL;
+        high = 0;
+        for (ULONG i = 0; i < count; ++i) {
+            ULONG index = clientIndex(values + i * width, width);
+            if (index < low) {
+                low = index;
+            }
+            if (index > high) {
+                high = index;
+            }
+        }
+        if ((int64_t)low + draw->baseVertex < 0 || (int64_t)high + draw->baseVertex > INT32_MAX) {
+            return RTG3D_INVALID;
+        }
+        first = low + draw->baseVertex;
+    }
+
+    ULONG span = high - low + 1;
+    for (ULONG i = 0; i < draw->bindings->attribCount; ++i) {
+        struct RTG3DVertexAttrib *attr = &attrs[i];
+        if (attr->divisor) {
+            continue;
+        }
+
+        ULONG size = elementBytes(attr->type, attr->components);
+        if (!size) {
+            return RTG3D_UNSUPPORTED;
+        }
+        ULONG stride = attr->stride ? attr->stride : size;
+        if ((uint64_t)attr->offset + ((uint64_t)first + span - 1) * stride + size > 0x100000000ULL) {
+            return RTG3D_INVALID;
+        }
+        if (attr->buffer) {
+            attr->offset += first * stride;
+            continue;
+        }
+
+        if (!attr->offset || bytes > ~0UL - 3) {
+            return RTG3D_INVALID;
+        }
+        bytes = (bytes + 3) & ~3UL;
+        if (span > (~0UL - bytes) / size) {
+            return RTG3D_INVALID;
+        }
+        attr->offset = bytes;
+        attr->stride = size;
+        bytes += size * span;
+    }
+
+    UBYTE *data = AllocVec(bytes, MEMF_ANY | MEMF_CLEAR);
+    if (!data) {
+        return RTG3D_NO_MEMORY;
+    }
+    if (values) {
+        for (ULONG i = 0; i < count; ++i) {
+            ULONG index = clientIndex(values + i * width, width) - low;
+            if (width == 1) {
+                data[i] = index;
+            } else if (width == 2) {
+                UWORD word = index;
+                memcpy(data + i * width, &word, sizeof(word));
+            } else {
+                memcpy(data + i * width, &index, sizeof(index));
+            }
+        }
+    }
+    for (ULONG i = 0; i < draw->bindings->attribCount; ++i) {
+        const struct RTG3DVertexAttrib *attr = &attrs[i];
+        if (attr->buffer) {
+            continue;
+        }
+        const struct OGLES2Array *a = &ctx->array[attr->location];
+        ULONG size = attr->stride;
+        ULONG stride = a->stride ? (ULONG)a->stride : size;
+        const UBYTE *source = (const UBYTE *)a->pointer + first * stride;
+        UBYTE *dest = data + attr->offset;
+        if (!values && stride == size) {
+            memcpy(dest, source, count * size);
+            continue;
+        }
+        for (ULONG j = 0; j < count; ++j) {
+            ULONG row = values ? clientIndex(data + j * width, width) : j;
+            memcpy(dest + row * size, source + row * stride, size);
+        }
+    }
+
+    LONG rc = upload(&ctx->rtg_draw->binding, data, bytes, buffer);
+    FreeVec(data);
+    if (rc != RTG3D_OK) {
+        return rc;
+    }
+
+    for (ULONG i = 0; i < draw->bindings->attribCount; ++i) {
+        if (!attrs[i].buffer) {
+            attrs[i].buffer = *buffer;
+        }
+    }
+    draw->first = 0;
+    if (values) {
+        draw->baseVertex = 0;
+        draw->indexBuffer = *buffer;
+    }
+    return RTG3D_OK;
+}
+
 static LONG submit(struct OGLES2Context *ctx, GLenum mode, GLint first, GLsizei count, GLenum type,
     const void *indices, GLint base)
 {
@@ -295,6 +459,7 @@ static LONG submit(struct OGLES2Context *ctx, GLenum mode, GLint first, GLsizei 
         .indexType = type, .baseVertex = base, .instanceCount = 1};
     if (!draw->program)
         return RTG3D_INVALID;
+    BOOL clientArrays = FALSE;
     unsigned seen = 0;
     for (unsigned i = 0; i < p->image->nattribs; ++i) {
         const struct OGLES2ImageAttrib *in = &p->image->attribs[i];
@@ -314,12 +479,14 @@ static LONG submit(struct OGLES2Context *ctx, GLenum mode, GLint first, GLsizei 
             LONG rc;
             if (!a->enabled) {
                 rc = constantAttrib(ctx, slot, out);
-            } else if (a->buffer) {
+            } else {
                 *out = (struct RTG3DVertexAttrib){.location = slot, .offset = (ULONG)a->pointer, .stride = a->stride,
                     .components = a->size, .type = a->type, .normalized = a->normalized};
+                if (!a->buffer) {
+                    clientArrays = TRUE;
+                    continue;
+                }
                 rc = bufferHandle(ctx, a->buffer, &out->buffer);
-            } else {
-                rc = RTG3D_UNSUPPORTED;
             }
             if (rc)
                 return rc;
@@ -347,8 +514,13 @@ static LONG submit(struct OGLES2Context *ctx, GLenum mode, GLint first, GLsizei 
             }
         }
     }
-    BOOL transient = FALSE;
-    if (type) {
+    RTG3DHandle transient = 0;
+    if (clientArrays) {
+        rc = snapshotArrays(ctx, draw, attrs, indices, &transient);
+        if (rc != RTG3D_OK) {
+            return rc;
+        }
+    } else if (type) {
         ULONG width = type == GL_UNSIGNED_INT ? 4 : type == GL_UNSIGNED_SHORT ? 2 : 1;
         if ((ULONG)count > 0xffffffffUL / width)
             return RTG3D_INVALID;
@@ -361,8 +533,8 @@ static LONG submit(struct OGLES2Context *ctx, GLenum mode, GLint first, GLsizei 
                 return RTG3D_INVALID;
             rc = bufferHandle(ctx, elements, &draw->indexBuffer);
         } else {
-            transient = TRUE;
-            rc = upload(&owner->binding, indices, bytes, &draw->indexBuffer);
+            rc = upload(&owner->binding, indices, bytes, &transient);
+            draw->indexBuffer = transient;
         }
         if (rc)
             return rc;
@@ -374,13 +546,13 @@ static LONG submit(struct OGLES2Context *ctx, GLenum mode, GLint first, GLsizei 
         rc = ogles2_rtg_fbo_color(ctx, &attachment, &handle);
         if (rc != RTG3D_OK) {
             if (transient)
-                owner->binding.operations->destroyResource(owner->binding.context, draw->indexBuffer);
+                owner->binding.operations->destroyResource(owner->binding.context, transient);
             return rc;
         }
         draw->target = &target;
     }
 
-    rc = ogles2_rtg_queue(owner, &cmd, transient ? draw->indexBuffer : 0);
+    rc = ogles2_rtg_queue(owner, &cmd, transient);
     if (rc == RTG3D_OK && attachment && raster->colorWriteMask)
         ogles2_rtg_color_written(owner, attachment);
     return rc;
