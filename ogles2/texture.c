@@ -2256,7 +2256,8 @@ LONG ogles2_rtg_sampler(struct OGLES2Context *ctx, unsigned unit, BOOL cube, str
             min = min == GL_NEAREST_MIPMAP_NEAREST || min == GL_NEAREST_MIPMAP_LINEAR ? GL_NEAREST : GL_LINEAR;
     }
 
-    if (image && (image->first != first || image->last != last)) {
+    /* A base-only filter can sample an existing chain without changing its storage. */
+    if (image && (image->first != first || (mipmapped(min) && image->last != last))) {
         if (!syncRTGImage(image))
             return RTG3D_DEVICE_LOST;
         releaseRTGImage(image);
