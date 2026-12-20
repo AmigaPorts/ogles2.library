@@ -239,6 +239,49 @@ static BOOL sampleCube(void)
     return ok;
 }
 
+static BOOL vectorDerivatives(void)
+{
+    GLuint vs = compileShader(GL_VERTEX_SHADER,
+        "attribute vec2 p; varying vec2 uv; void main(){uv=p*0.5+0.5;gl_Position=vec4(p,0.0,1.0);}");
+    GLuint fs = compileShader(GL_FRAGMENT_SHADER,
+        "#extension GL_OES_standard_derivatives : enable\n"
+        "precision highp float; varying vec2 uv;"
+        "void main(){gl_FragColor=vec4(fwidth(uv)*8.0,0.0,1.0);}");
+    GLuint program = glCreateProgram();
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "p");
+    glLinkProgram(program);
+    glUseProgram(program);
+
+    const GLfloat vertices[] = {-1, -1, 3, -1, -1, 3};
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, vertices);
+    glEnableVertexAttribArray(0);
+    glViewport(0, 0, 16, 16);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    GLubyte pixels[16 * 16 * 4];
+    glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    BOOL ok = glGetError() == GL_NO_ERROR;
+    for (unsigned offset = 0; ok && offset < sizeof(pixels); offset += 4) {
+        const GLubyte *pixel = &pixels[offset];
+        if (pixel[0] < 127 || pixel[0] > 128 || pixel[1] < 127 || pixel[1] > 128 ||
+            pixel[2] || pixel[3] != 255) {
+            printf("Vector fwidth failed at %u: %u,%u,%u,%u\n", offset / 4, pixel[0], pixel[1], pixel[2], pixel[3]);
+            ok = FALSE;
+        }
+    }
+
+    glDisableVertexAttribArray(0);
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteShader(fs);
+    glDeleteShader(vs);
+    return ok;
+}
+
 static BOOL sampleDepth(void)
 {
     GLuint vs = compileShader(GL_VERTEX_SHADER,
@@ -471,7 +514,8 @@ int main(int argc, char **argv)
 
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
-        !clientArrays() || !sampleAttachment(framebuffer) || !sampleCube() || !sampleBlocks() || !sampleDepth()) {
+        !clientArrays() || !sampleAttachment(framebuffer) || !sampleCube() || !sampleBlocks() ||
+        !sampleDepth() || !vectorDerivatives()) {
         goto done;
     }
 
