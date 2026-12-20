@@ -83,6 +83,10 @@ LONG ogles2_rtg_uniforms(struct OGLES2RTGDraw *owner, const struct OGLES2Program
 LONG ogles2_rtg_queue(struct OGLES2RTGDraw *owner, const struct RTG3DCommand *command, RTG3DHandle transientBuffer);
 LONG ogles2_rtg_enqueue(struct OGLES2RTGDraw *owner);
 BOOL ogles2_rtg_resource_queued(const struct OGLES2RTGDraw *owner, RTG3DHandle handle);
+void ogles2_rtg_retire_image(struct OGLES2RTGDraw *owner, RTG3DHandle handle);
+LONG ogles2_rtg_reclaim_images(struct OGLES2RTGDraw *owner);
+LONG ogles2_rtg_create_resource(struct OGLES2RTGDraw *owner, const struct RTG3DResourceInfo *info,
+    RTG3DHandle *handle);
 LONG ogles2_rtg_flush_resource(struct OGLES2RTGDraw *owner, RTG3DHandle handle, enum OGLES2RTGFlushReason reason);
 void ogles2_rtg_flush_program(struct OGLES2RTGDraw *owner, RTG3DHandle handle);
 LONG ogles2_open_rtg(struct OGLES2Context *ctx);
