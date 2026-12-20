@@ -263,6 +263,8 @@ int gm206CompileJob(int argc, char **argv)
     for (unsigned i = 0; i < 2; ++i) {
         const nir_shader_compiler_options *target = nv50_ir_nir_shader_compiler_options(0x126, stages[i]);
         stage_options[i].discard_is_demote = target->discard_is_demote;
+        /* NIR builds derivatives before the backend receives the linked shader. */
+        stage_options[i].scalarize_ddx = target->scalarize_ddx;
         stage_options[i].max_unroll_iterations = target->max_unroll_iterations;
     }
     struct gl_shader_program *program = compileGm206Shaders(ctx, version, stages_to_compile, argv + 2,
