@@ -119,7 +119,7 @@ struct OGLES2TexState
     struct OGLES2Texture default2d, defaultcube, defaultrect; /* name 0: the context's own */
     struct OGLES2Texture *unit2d[OGLES2_MAX_TEXTURE_UNITS], *unitcube[OGLES2_MAX_TEXTURE_UNITS];
     struct OGLES2Texture *unitrect[OGLES2_MAX_TEXTURE_UNITS]; /* ARB_texture_rectangle */
-    struct OGLES2Texture fallback;  /* 1x1 (0,0,0,1): what an incomplete texture samples */
+    struct OGLES2Texture fallback, fallbackCube;  /* 1x1 (0,0,0,1): what an incomplete texture samples */
     UBYTE active;
     BOOL warned_flush;
     BOOL logged_tfu;                /* glGenerateMipmap's first TFU job logged */
@@ -168,6 +168,7 @@ static struct OGLES2TexState *ts_get(struct OGLES2Context *ctx)
     ts->sh = ctx->share;
     init_object(&ts->default2d, 0, GL_TEXTURE_2D);
     init_object(&ts->defaultcube, 0, GL_TEXTURE_CUBE_MAP);
+    init_object(&ts->fallbackCube, 0, GL_TEXTURE_CUBE_MAP);
     init_object(&ts->defaultrect, 0, GL_TEXTURE_RECTANGLE);
     for (i = 0; i < OGLES2_MAX_TEXTURE_UNITS; i++) {
         ts->unit2d[i] = &ts->default2d;
@@ -269,6 +270,7 @@ void ogles2_textures_free(struct OGLES2Context *ctx)
     free_levels(ctx, &ts->defaultcube);
     free_levels(ctx, &ts->defaultrect);
     free_levels(ctx, &ts->fallback);
+    free_levels(ctx, &ts->fallbackCube);
     ogles2_texture_hidden_free(ctx, ts->scratch);
     FreeVec(ts);
     ctx->tex = 0;
@@ -2073,7 +2075,8 @@ static LONG createRTGImage(struct OGLES2RTGDraw *owner, struct OGLES2Texture *t,
     const struct OGLES2Face *face = &t->f[0];
     ULONG w = first < 0 ? 1 : face->w[first];
     ULONG h = first < 0 ? 1 : face->h[first];
-    struct RTG3DResourceInfo info = {.size = sizeof(info), .kind = RTG3D_IMAGE,
+    unsigned count = faces(t);
+    struct RTG3DResourceInfo info = {.size = sizeof(info), .kind = count == 6 ? RTG3D_CUBE_MAP : RTG3D_IMAGE,
         .format = GL_RGBA8_OES, .levels = last - first + 1, .width = w, .height = h, .byteSize = w * h * 4};
     struct OGLES2RTGImage *image = AllocVec(sizeof(*image), MEMF_ANY);
     if (!image)
@@ -2086,13 +2089,16 @@ static LONG createRTGImage(struct OGLES2RTGDraw *owner, struct OGLES2Texture *t,
         return rc;
     }
 
-    for (int l = first; l <= last && rc == RTG3D_OK; ++l) {
-        w = l < 0 ? 1 : face->w[l];
-        h = l < 0 ? 1 : face->h[l];
-        struct RTG3DTransfer transfer = {.size = sizeof(transfer), .resource = image->handle,
-            .level = l - first, .width = w, .height = h, .rowBytes = w * 4, .byteCount = w * h * 4,
-            .data = l < 0 ? (APTR)black : face->shadow[l]};
-        rc = bind->operations->upload(bind->context, &transfer);
+    for (unsigned k = 0; k < count && rc == RTG3D_OK; ++k) {
+        face = &t->f[k];
+        for (int l = first; l <= last && rc == RTG3D_OK; ++l) {
+            w = l < 0 ? 1 : face->w[l];
+            h = l < 0 ? 1 : face->h[l];
+            struct RTG3DTransfer transfer = {.size = sizeof(transfer), .resource = image->handle,
+                .offset = k, .level = l - first, .width = w, .height = h, .rowBytes = w * 4, .byteCount = w * h * 4,
+                .data = l < 0 ? (APTR)black : face->shadow[l]};
+            rc = bind->operations->upload(bind->context, &transfer);
+        }
     }
     if (rc != RTG3D_OK) {
         bind->operations->destroyResource(bind->context, image->handle);
@@ -2156,7 +2162,27 @@ void ogles2_rtg_color_written(struct OGLES2RTGDraw *owner, struct OGLES2Texture 
     texture->f[0].blank &= ~1UL;
 }
 
-LONG ogles2_rtg_sampler(struct OGLES2Context *ctx, unsigned unit, struct RTG3DTextureBinding *out)
+static BOOL completeCube(const struct OGLES2Texture *t, int first, int last)
+{
+    const struct OGLES2Face *base = &t->f[0];
+    if (base->w[first] != base->h[first]) {
+        return FALSE;
+    }
+
+    for (unsigned k = 1; k < 6; ++k) {
+        const struct OGLES2Face *f = &t->f[k];
+        for (int l = first; l <= last; ++l) {
+            if (!(f->defined & (1UL << l)) || f->w[l] != base->w[l] || f->h[l] != base->h[l] ||
+                f->format[l] != base->format[l] || level_class(f, l) != level_class(base, l) ||
+                f->type[l] != base->type[l]) {
+                return FALSE;
+            }
+        }
+    }
+    return TRUE;
+}
+
+LONG ogles2_rtg_sampler(struct OGLES2Context *ctx, unsigned unit, BOOL cube, struct RTG3DTextureBinding *out)
 {
     struct OGLES2TexState *ts = ts_get(ctx);
     if (!ts)
@@ -2164,7 +2190,11 @@ LONG ogles2_rtg_sampler(struct OGLES2Context *ctx, unsigned unit, struct RTG3DTe
     if (unit >= OGLES2_MAX_TEXTURE_UNITS)
         return RTG3D_INVALID;
 
-    struct OGLES2Texture *t = ts->unit2d[unit];
+    if (cube && !(ctx->rtg_draw->caps.features & RTG3D_CAP_CUBE_MAP)) {
+        return RTG3D_UNSUPPORTED;
+    }
+
+    struct OGLES2Texture *t = cube ? ts->unitcube[unit] : ts->unit2d[unit];
     struct OGLES2RTGDraw *owner = ctx->rtg_draw;
     struct OGLES2RTGImage *image = findRTGImage(t, owner);
     if (image && image->minFilter != GL_NONE && image->parameterVersion == t->pver &&
@@ -2176,8 +2206,8 @@ LONG ogles2_rtg_sampler(struct OGLES2Context *ctx, unsigned unit, struct RTG3DTe
     GLenum min = t->min_filter, mag = t->mag_filter;
     GLenum wrapS = t->wrap_s, wrapT = t->wrap_t;
     int first, last;
-    if (!sampledLevels(t, &first, &last)) {
-        t = &ts->fallback;
+    if (!sampledLevels(t, &first, &last) || (cube && !completeCube(t, first, last))) {
+        t = cube ? &ts->fallbackCube : &ts->fallback;
         image = findRTGImage(t, owner);
         first = last = -1;
         min = mag = GL_NEAREST;
@@ -2187,10 +2217,13 @@ LONG ogles2_rtg_sampler(struct OGLES2Context *ctx, unsigned unit, struct RTG3DTe
             (mag != GL_NEAREST && mag != GL_LINEAR) || t->max_aniso != 1 || t->lod_bias != 0 ||
             t->min_lod != -1000.f || t->max_lod != 1000.f)
             return RTG3D_UNSUPPORTED;
-        for (int l = first; l <= last; ++l) {
-            const struct OGLES2Face *face = &t->f[0];
-            if (level_class(face, l) != CLASS_RGBA8 || !face->shadow[l] || (face->rendered & (1UL << l)))
-                return RTG3D_UNSUPPORTED;
+        for (int k = 0; k < faces(t); ++k) {
+            const struct OGLES2Face *face = &t->f[k];
+            for (int l = first; l <= last; ++l) {
+                if (level_class(face, l) != CLASS_RGBA8 || !face->shadow[l] || (face->rendered & (1UL << l))) {
+                    return RTG3D_UNSUPPORTED;
+                }
+            }
         }
         if (first == last && mipmapped(min))
             min = min == GL_NEAREST_MIPMAP_NEAREST || min == GL_NEAREST_MIPMAP_LINEAR ? GL_NEAREST : GL_LINEAR;

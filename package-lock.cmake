@@ -22,15 +22,15 @@ CPMDeclarePackage(NvidiaProgramSDK
 # The 68k shader compiler is shared by the GLES2 and GLES3 runtimes.
 CPMDeclarePackage(GM206Compiler
   NAME GM206Compiler
-  VERSION 1.3.0
-  URL https://github.com/AmigaPorts/ogles2.library/releases/download/gm206glslc-1.3.0/gm206glslc-amigaos.tar.xz
-  URL_HASH SHA256=e1a480f0af426a8b3d15923948cd616bac7d475a02ac7e4e83e194591ce6e218
+  VERSION 1.4.0
+  URL https://github.com/AmigaPorts/ogles2.library/releases/download/gm206glslc-1.4.0/gm206glslc-amigaos.tar.xz
+  URL_HASH SHA256=71859254de1d636cc08b9556e38d3eb2b6dbd2ac69bed19cd471ea9090e54811
   DOWNLOAD_ONLY YES
 )
 
 # Shared Picasso96 provider ABI
 CPMDeclarePackage(rtg3d.library
-  GIT_TAG 6d8a7274520e889efe21025accf2c2ff690bbc00
+  GIT_TAG 2a18ed92a0c535017cc49c23f449b93cfbc0cae0
   GITHUB_REPOSITORY AmigaPorts/rtg3d.library
   EXCLUDE_FROM_ALL YES
 )

@@ -153,6 +153,92 @@ static BOOL sampleAttachment(GLuint framebuffer)
     return TRUE;
 }
 
+/* Each face must have an independent, complete chain, even at 1x1. */
+static BOOL sampleCube(void)
+{
+    const GLfloat directions[6][3] = {
+        {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
+    };
+    const GLubyte colors[6][4] = {
+        {255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255},
+        {0, 255, 255, 255}, {255, 0, 255, 255}, {255, 255, 0, 255}
+    };
+    GLuint vs = compileShader(GL_VERTEX_SHADER,
+        "attribute vec2 p; void main(){gl_Position=vec4(p,0.0,1.0);}");
+    GLuint fs = compileShader(GL_FRAGMENT_SHADER,
+        "precision mediump float; uniform samplerCube tex; uniform vec3 dir;"
+        "void main(){gl_FragColor=textureCube(tex,dir);}");
+    GLuint program = glCreateProgram();
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "p");
+    glLinkProgram(program);
+
+    GLint linked = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char reason[256] = {0};
+        glGetProgramInfoLog(program, sizeof(reason), NULL, reason);
+        printf("Cube link failed: %s\n", reason);
+    }
+
+    GLuint cube = 0;
+    BOOL ok = FALSE;
+    if (linked) {
+        const GLfloat vertices[] = {-1, -1, 3, -1, -1, 3};
+        glUseProgram(program);
+        GLint dir = glGetUniformLocation(program, "dir");
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, vertices);
+        glEnableVertexAttribArray(0);
+        glGenTextures(1, &cube);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+        for (unsigned i = 0; i < 6; ++i) {
+            GLubyte pixels[16];
+            for (unsigned j = 0; j < 4; ++j) {
+                memcpy(pixels + j * 4, colors[i], 4);
+            }
+            GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X + i;
+            glTexImage2D(face, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            if (i != 5) {
+                glTexImage2D(face, 1, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, colors[5-i]);
+            }
+        }
+
+        glViewport(0, 0, 16, 16);
+        glUniform3fv(dir, 1, directions[0]);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_NEGATIVE_Z, 1, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, colors[0]);
+        for (unsigned i = 0; i < 6; ++i) {
+            glViewport((i + 1) * 16, 0, 16, 16);
+            glUniform3fv(dir, 1, directions[i]);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        const GLubyte black[] = {0, 0, 0, 255};
+        ok = TRUE;
+        for (unsigned i = 0; i < 7; ++i) {
+            GLubyte pixel[4] = {0};
+            glReadPixels(i * 16 + 8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+            GLenum error = glGetError();
+            if (error || memcmp(pixel, i ? colors[i-1] : black, 4)) {
+                printf("Cube case %u: %u,%u,%u,%u error %lx\n", i, pixel[0], pixel[1], pixel[2], pixel[3], error);
+                ok = FALSE;
+            }
+        }
+
+        glDeleteTextures(1, &cube);
+        glDisableVertexAttribArray(0);
+        glUseProgram(0);
+    }
+    glDeleteProgram(program);
+    glDeleteShader(fs);
+    glDeleteShader(vs);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !OGLES2Open()) {
@@ -223,7 +309,7 @@ int main(int argc, char **argv)
 
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
-        !clientArrays() || !sampleAttachment(framebuffer)) {
+        !clientArrays() || !sampleAttachment(framebuffer) || !sampleCube()) {
         goto done;
     }
 
