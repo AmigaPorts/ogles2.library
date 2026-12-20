@@ -128,7 +128,7 @@ static bool emit(nir_shader *nir, const struct gl_shader_program* program_data,
         if (v->data.location < 0 || (unsigned)v->data.location >= program_data->data->NumUniformStorage)
             return report_error("unmapped default uniform");
         const struct gl_uniform_storage* u = &program_data->data->UniformStorage[v->data.location];
-        bool sampler = u->type && u->type->gl_type == GL_SAMPLER_2D;
+        bool sampler = u->type && (u->type->gl_type == GL_SAMPLER_2D || u->type->gl_type == GL_SAMPLER_CUBE);
         if (u->builtin || u->hidden || u->block_index != -1 || !u->type ||
             (!sampler && !glsl_type_is_numeric(u->type) && !glsl_type_is_boolean(u->type)))
             return report_error("unhandled uniform type");
