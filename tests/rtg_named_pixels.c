@@ -239,6 +239,80 @@ static BOOL sampleCube(void)
     return ok;
 }
 
+static BOOL sampleBlocks(void)
+{
+    static const GLubyte data[4][16] = {
+        {0, 0, 255, 255, 255, 255, 255, 255},
+        {0, 0, 255, 255, 255, 255, 255, 255},
+        {0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0, 0xf8},
+        {64, 255, 0, 0, 0, 0, 0, 0, 0xe0, 7}
+    };
+    static const GLubyte expected[4][4] = {
+        {0, 0, 0, 255}, {0, 0, 0, 0}, {255, 0, 0, 136}, {0, 255, 0, 64}
+    };
+    GLuint vs = compileShader(GL_VERTEX_SHADER,
+        "attribute vec2 p; void main(){gl_Position=vec4(p,0.0,1.0);}");
+    GLuint fs = compileShader(GL_FRAGMENT_SHADER,
+        "precision mediump float; uniform sampler2D tex;"
+        "void main(){gl_FragColor=texture2D(tex,vec2(0.5));}");
+    GLuint program = glCreateProgram();
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "p");
+    glLinkProgram(program);
+    glUseProgram(program);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    const GLfloat vertices[] = {-1, -1, 3, -1, -1, 3};
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, vertices);
+    glEnableVertexAttribArray(0);
+    glViewport(0, 0, 16, 16);
+    BOOL ok = TRUE;
+    for (unsigned i = 0; i < 4; ++i) {
+        GLubyte pixel[4] = {0};
+        glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x83f0 + i, 4, 4, 0, i < 2 ? 8 : 16, data[i]);
+        GLenum upload = glGetError();
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        GLenum draw = glGetError();
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        GLenum readback = glGetError();
+        printf("S3TC %lx: upload %lx draw %lx read %lx pixel %u,%u,%u,%u\n",
+            0x83f0UL + i, upload, draw, readback, pixel[0], pixel[1], pixel[2], pixel[3]);
+        if (upload || draw || readback || memcmp(pixel, expected[i], 4)) {
+            ok = FALSE;
+        }
+    }
+
+    // Cross both tile boundaries and include the sub-block mip levels.
+    static GLubyte blocks[16 * 16 * 16];
+    memcpy(blocks + (8 * 16 + 8) * 16, data[2], 16);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    for (unsigned level = 0, size = 64; size; ++level, size >>= 1) {
+        unsigned side = (size + 3) / 4;
+        glCompressedTexImage2D(GL_TEXTURE_2D, level, 0x83f2, size, size, 0, side * side * 16, blocks);
+    }
+    GLubyte center[4] = {0};
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, center);
+    if (glGetError() || memcmp(center, expected[2], 4)) {
+        printf("DXT3 mip chain failed: %u,%u,%u,%u\n", center[0], center[1], center[2], center[3]);
+        ok = FALSE;
+    }
+
+    glDisableVertexAttribArray(0);
+    glUseProgram(0);
+    glDeleteTextures(1, &texture);
+    glDeleteProgram(program);
+    glDeleteShader(fs);
+    glDeleteShader(vs);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !OGLES2Open()) {
@@ -309,7 +383,7 @@ int main(int argc, char **argv)
 
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
-        !clientArrays() || !sampleAttachment(framebuffer) || !sampleCube()) {
+        !clientArrays() || !sampleAttachment(framebuffer) || !sampleCube() || !sampleBlocks()) {
         goto done;
     }
 

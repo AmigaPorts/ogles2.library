@@ -2068,6 +2068,11 @@ static BOOL sampledLevels(const struct OGLES2Texture *t, int *first, int *last)
     return TRUE;
 }
 
+static BOOL isS3TC(GLenum format)
+{
+    return format >= GL_COMPRESSED_RGB_S3TC_DXT1_EXT && format <= GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+}
+
 static LONG createRTGImage(struct OGLES2RTGDraw *owner, struct OGLES2Texture *t, int first, int last,
     struct OGLES2RTGImage **result)
 {
@@ -2076,8 +2081,15 @@ static LONG createRTGImage(struct OGLES2RTGDraw *owner, struct OGLES2Texture *t,
     ULONG w = first < 0 ? 1 : face->w[first];
     ULONG h = first < 0 ? 1 : face->h[first];
     unsigned count = faces(t);
+    GLenum format = first >= 0 && isS3TC(face->format[first]) ? face->format[first] : GL_RGBA8_OES;
+    ULONG block = dxt_block_bytes(format);
+    if (block && !(owner->caps.features & RTG3D_CAP_S3TC)) {
+        return RTG3D_UNSUPPORTED;
+    }
+
     struct RTG3DResourceInfo info = {.size = sizeof(info), .kind = count == 6 ? RTG3D_CUBE_MAP : RTG3D_IMAGE,
-        .format = GL_RGBA8_OES, .levels = last - first + 1, .width = w, .height = h, .byteSize = w * h * 4};
+        .format = format, .levels = last - first + 1, .width = w, .height = h,
+        .byteSize = block ? blocks4(w) * blocks4(h) * block : w * h * 4};
     struct OGLES2RTGImage *image = AllocVec(sizeof(*image), MEMF_ANY);
     if (!image)
         return RTG3D_NO_MEMORY;
@@ -2094,8 +2106,10 @@ static LONG createRTGImage(struct OGLES2RTGDraw *owner, struct OGLES2Texture *t,
         for (int l = first; l <= last && rc == RTG3D_OK; ++l) {
             w = l < 0 ? 1 : face->w[l];
             h = l < 0 ? 1 : face->h[l];
+            ULONG pitch = block ? blocks4(w) * block : w * 4;
             struct RTG3DTransfer transfer = {.size = sizeof(transfer), .resource = image->handle,
-                .offset = k, .level = l - first, .width = w, .height = h, .rowBytes = w * 4, .byteCount = w * h * 4,
+                .offset = k, .level = l - first, .width = w, .height = h,
+                .rowBytes = pitch, .byteCount = pitch * (block ? blocks4(h) : h),
                 .data = l < 0 ? (APTR)black : face->shadow[l]};
             rc = bind->operations->upload(bind->context, &transfer);
         }
@@ -2220,7 +2234,8 @@ LONG ogles2_rtg_sampler(struct OGLES2Context *ctx, unsigned unit, BOOL cube, str
         for (int k = 0; k < faces(t); ++k) {
             const struct OGLES2Face *face = &t->f[k];
             for (int l = first; l <= last; ++l) {
-                if (level_class(face, l) != CLASS_RGBA8 || !face->shadow[l] || (face->rendered & (1UL << l))) {
+                if ((level_class(face, l) != CLASS_RGBA8 && !isS3TC(face->format[l])) ||
+                    !face->shadow[l] || (face->rendered & (1UL << l))) {
                     return RTG3D_UNSUPPORTED;
                 }
             }
