@@ -2082,6 +2082,13 @@ static LONG createRTGImage(struct OGLES2RTGDraw *owner, struct OGLES2Texture *t,
     ULONG h = first < 0 ? 1 : face->h[first];
     unsigned count = faces(t);
     GLenum format = first >= 0 && isS3TC(face->format[first]) ? face->format[first] : GL_RGBA8_OES;
+    if (first >= 0 && level_class(face, first) == CLASS_DEPTH16) {
+        if (!(owner->caps.features & RTG3D_CAP_DEPTH16_IMAGE) || t->target != GL_TEXTURE_2D || first || last) {
+            return RTG3D_UNSUPPORTED;
+        }
+        format = GL_DEPTH_COMPONENT16;
+    }
+
     ULONG block = dxt_block_bytes(format);
     if (block && !(owner->caps.features & RTG3D_CAP_S3TC)) {
         return RTG3D_UNSUPPORTED;
@@ -2151,7 +2158,7 @@ static struct OGLES2RTGImage *findRTGImage(struct OGLES2Texture *texture, struct
     return image;
 }
 
-LONG ogles2_rtg_color_image(struct OGLES2RTGDraw *owner, struct OGLES2Texture *texture, RTG3DHandle *handle)
+LONG ogles2_rtg_attachment_image(struct OGLES2RTGDraw *owner, struct OGLES2Texture *texture, RTG3DHandle *handle)
 {
     struct OGLES2RTGImage *image = findRTGImage(texture, owner);
     if (image && (image->first != 0 || image->last != 0)) {
@@ -2169,7 +2176,7 @@ LONG ogles2_rtg_color_image(struct OGLES2RTGDraw *owner, struct OGLES2Texture *t
     return RTG3D_OK;
 }
 
-void ogles2_rtg_color_written(struct OGLES2RTGDraw *owner, struct OGLES2Texture *texture)
+void ogles2_rtg_attachment_written(struct OGLES2RTGDraw *owner, struct OGLES2Texture *texture)
 {
     struct OGLES2RTGImage *image = findRTGImage(texture, owner);
     image->gpuModified = TRUE;
@@ -2234,7 +2241,8 @@ LONG ogles2_rtg_sampler(struct OGLES2Context *ctx, unsigned unit, BOOL cube, str
         for (int k = 0; k < faces(t); ++k) {
             const struct OGLES2Face *face = &t->f[k];
             for (int l = first; l <= last; ++l) {
-                if ((level_class(face, l) != CLASS_RGBA8 && !isS3TC(face->format[l])) ||
+                BOOL depth = !cube && !first && !last && level_class(face, l) == CLASS_DEPTH16;
+                if ((!depth && level_class(face, l) != CLASS_RGBA8 && !isS3TC(face->format[l])) ||
                     !face->shadow[l] || (face->rendered & (1UL << l))) {
                     return RTG3D_UNSUPPORTED;
                 }

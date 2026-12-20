@@ -256,12 +256,13 @@ static BOOL saveDraw(struct OGLES2RTGBatch *batch, const struct RTG3DCommand *co
 
     /* Both the target and its attachment list belong to the caller's stack. */
     if (target) {
-        if (target->colorCount != 1 || !target->colors || target->depthStencil) {
+        saved->target = *target;
+        if (target->colorCount == 1 && target->colors && !target->depthStencil) {
+            saved->color = target->colors[0];
+            saved->target.colors = &saved->color;
+        } else if (target->colorCount || !target->depthStencil) {
             return FALSE;
         }
-        saved->color = target->colors[0];
-        saved->target = *target;
-        saved->target.colors = &saved->color;
     }
 
     if (command->kind == RTG3D_CLEAR) {
@@ -379,7 +380,7 @@ BOOL ogles2_rtg_resource_queued(const struct OGLES2RTGDraw *owner, RTG3DHandle h
         const struct RTG3DCommand *command = &owner->batch->commands[i];
         const struct RTG3DTarget *target = command->kind == RTG3D_CLEAR ?
             command->data.clear.target : command->data.draw.target;
-        if (target && target->colors[0] == handle) {
+        if (target && (target->depthStencil == handle || (target->colorCount && target->colors[0] == handle))) {
             return TRUE;
         }
         if (command->kind != RTG3D_DRAW) {
@@ -455,19 +456,19 @@ void ogles2_rtg_clear(struct OGLES2Context *ctx, GLbitfield mask)
     for (unsigned i = 0; i < 4; ++i)
         if (s->color_mask[i]) clear->colorWriteMask |= 1U << i;
     RTG3DHandle handle;
-    struct RTG3DTarget target = {.colors = &handle, .colorCount = 1};
+    struct RTG3DTarget target;
     struct OGLES2Texture *attachment = NULL;
     LONG rc = RTG3D_OK;
     if (ctx->draw_fb) {
-        rc = ogles2_rtg_fbo_color(ctx, &attachment, &handle);
+        rc = ogles2_rtg_fbo_attachment(ctx, &attachment, &handle, &target);
         clear->target = &target;
     }
     if (rc == RTG3D_OK)
         rc = ogles2_rtg_queue(owner, &cmd, 0);
     if (rc != RTG3D_OK) {
         ogles2_error(ctx, rc == RTG3D_NO_MEMORY ? GL_OUT_OF_MEMORY : GL_INVALID_OPERATION);
-    } else if (attachment && clear->colorWriteMask) {
-        ogles2_rtg_color_written(owner, attachment);
+    } else if (attachment && (target.depthStencil ? (mask & GL_DEPTH_BUFFER_BIT) : clear->colorWriteMask)) {
+        ogles2_rtg_attachment_written(owner, attachment);
     }
 }
 
