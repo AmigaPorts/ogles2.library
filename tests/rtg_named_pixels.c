@@ -444,10 +444,71 @@ static BOOL sampleBlocks(void)
     return ok;
 }
 
+static BOOL multisampleEdge(void)
+{
+    GLint samples = 0, buffers = 0;
+    glGetIntegerv(GL_SAMPLES, &samples);
+    glGetIntegerv(GL_SAMPLE_BUFFERS, &buffers);
+    if (samples != 4 || buffers != 1) {
+        printf("Expected 4 samples, got %ld in %ld buffers\n", (long)samples, (long)buffers);
+        return FALSE;
+    }
+
+    GLuint vs = compileShader(GL_VERTEX_SHADER,
+        "attribute vec2 p; void main(){gl_Position=vec4(p,0.0,1.0);}");
+    GLuint fs = compileShader(GL_FRAGMENT_SHADER,
+        "precision mediump float; void main(){gl_FragColor=vec4(1.0);}");
+    GLuint program = glCreateProgram();
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "p");
+    glLinkProgram(program);
+    glUseProgram(program);
+
+    // The diagonal cuts each pixel on x + y = 15 through the center.
+    const GLfloat xy[] = {-1, -1, 1, -1, -1, 1};
+    GLuint buffer;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(xy), xy, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+    glEnableVertexAttribArray(0);
+    glViewport(0, 0, 16, 16);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    GLubyte pixels[12 * 12 * 4] = {0};
+    glReadPixels(2, 2, 12, 12, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    GLenum error = glGetError();
+    unsigned failures = 0;
+    for (unsigned y = 0; y < 12; ++y) {
+        for (unsigned x = 0; x < 12; ++x) {
+            const GLubyte *c = pixels + (y * 12 + x) * 4;
+            int value = x + y < 11 ? 255 : x + y == 11 ? 128 : 0;
+            if (abs(c[0] - value) > 5 || abs(c[1] - value) > 5 || abs(c[2] - value) > 5) {
+                ++failures;
+            }
+        }
+    }
+    printf("4x resolve: inside %u edge %u outside %u, %u mismatches, GL error %x\n",
+        pixels[40], pixels[44], pixels[92], failures, error);
+
+    glDisableVertexAttribArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glDeleteBuffers(1, &buffer);
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteShader(fs);
+    glDeleteShader(vs);
+    return !failures && error == GL_NO_ERROR;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 2 || !OGLES2Open()) {
-        puts("Usage: RTGGLES2NamedPixels <Picasso96 mode ID in hexadecimal>");
+    BOOL msaa = argc == 3 && !strcmp(argv[2], "MSAA");
+    if ((argc != 2 && !msaa) || !OGLES2Open()) {
+        puts("Usage: RTGGLES2NamedPixels <Picasso96 mode ID in hexadecimal> [MSAA]");
         return 20;
     }
 
@@ -461,6 +522,7 @@ int main(int argc, char **argv)
 
     ULONG error = 99, width = 0, height = 0;
     void *context = aglCreateContextTags2(&error, OGLES2_CCT_MODEID, mode, OGLES2_CCT_DEPTH, 16,
+        OGLES2_CCT_PISTORM_MSAA, msaa ? 4 : 0,
         OGLES2_CCT_GET_WIDTH, (ULONG)&width,
         OGLES2_CCT_GET_HEIGHT, (ULONG)&height, OGLES2_CCT_VSYNC, FALSE, TAG_DONE);
     if (!context) {
@@ -476,7 +538,7 @@ int main(int argc, char **argv)
         puts("Shared provider was not selected");
         goto done;
     }
-    if (!clientArrays()) {
+    if ((msaa && !multisampleEdge()) || !clientArrays()) {
         goto done;
     }
 

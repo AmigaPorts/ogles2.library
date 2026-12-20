@@ -129,6 +129,11 @@ struct OGLES2Context *ogles2_aglCreateContext2(ULONG *errcode, struct TagItem *t
                                        : "OUTSIDE the GPU-visible RAM"));
             }
         }
+        /* 4x MSAA (plan 7.2): the tag, else ENV:OGLES2/MSAA. */
+        if ((t = FindTagItem(OGLES2_CCT_PISTORM_MSAA, tags)) != 0)
+            ctx->msaa = t->ti_Data >= 2;
+        else if (GetVar((STRPTR) "OGLES2/MSAA", (STRPTR)var, sizeof(var), GVF_GLOBAL_ONLY) > 0)
+            ctx->msaa = var[0] >= '2' && var[0] <= '9';
         if (!ogles2_display_open(ctx, tags, &why))
             goto fail_ctx;
         ctx->width = ctx->display.width;
@@ -154,15 +159,10 @@ struct OGLES2Context *ogles2_aglCreateContext2(ULONG *errcode, struct TagItem *t
             ctx->depth_format = OGLES2_DEPTH_32F;
             v3d_depth = 32;
         }
-        /* 4x MSAA (plan 7.2): the tag, else ENV:OGLES2/MSAA. */
-        if ((t = FindTagItem(OGLES2_CCT_PISTORM_MSAA, tags)) != 0)
-            ctx->msaa = t->ti_Data >= 2;
-        else if (GetVar((STRPTR) "OGLES2/MSAA", (STRPTR)var, sizeof(var), GVF_GLOBAL_ONLY) > 0)
-            ctx->msaa = var[0] >= '2' && var[0] <= '9';
         /* Choose the renderer by the owner of the actual display. Window
          * drawables must also keep their offscreen bitmap on that board. */
         if (ctx->rtg_draw) {
-            if (ctx->msaa) {
+            if (ctx->msaa && !(ctx->rtg_draw->caps.features & RTG3D_CAP_DRAWABLE_MSAA4)) {
                 ogles2_log("RTG3D: 4x MSAA is unavailable on this drawable");
                 why = OGLES2_CCE_UNSUPPORTED;
                 goto fail_ctx;

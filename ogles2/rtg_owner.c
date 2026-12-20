@@ -78,18 +78,21 @@ LONG ogles2_open_rtg(struct OGLES2Context *ctx)
         CloseLibrary(RTG3DBase);
         return RTG3D_NO_MEMORY;
     }
-    struct RTG3DOpenInfo info = {.size = sizeof(info), .abiVersion = RTG3D_ABI_VERSION,
-        .bitmap = d->screen ? d->screen->RastPort.BitMap : d->bitmap,
-        .modeID = d->screen ? GetVPModeID(&d->screen->ViewPort) : INVALID_ID,
-        .drawableWidth = d->width, .drawableHeight = d->height};
+    struct RTG3DMultisampleOpenInfo request = {
+        .open = {.size = ctx->msaa ? sizeof(request) : sizeof(request.open),
+            .abiVersion = RTG3D_ABI_VERSION,
+            .bitmap = d->screen ? d->screen->RastPort.BitMap : d->bitmap,
+            .modeID = d->screen ? GetVPModeID(&d->screen->ViewPort) : INVALID_ID,
+            .drawableWidth = d->width, .drawableHeight = d->height},
+        .samples = ctx->msaa ? 4 : 1};
     owner->binding.size = sizeof(owner->binding);
     owner->binding.abiVersion = RTG3D_ABI_VERSION;
-    LONG rc = RTG3DOpen(&info, &owner->binding);
+    LONG rc = RTG3DOpen(&request.open, &owner->binding);
     if (!rc) {
         owner->caps.size = sizeof(owner->caps);
         rc = owner->binding.operations->getCaps(owner->binding.context, &owner->caps);
-        if (!rc && (!owner->caps.maxColorAttachments || info.drawableWidth > owner->caps.maxImageWidth ||
-            info.drawableHeight > owner->caps.maxImageHeight))
+        if (!rc && (!owner->caps.maxColorAttachments || d->width > owner->caps.maxImageWidth ||
+            d->height > owner->caps.maxImageHeight))
             rc = RTG3D_UNSUPPORTED;
         if (!rc && d->window && !d->direct) {
             owner->window = rtg3dAllocWindow(d->window, &owner->binding, owner->caps.features, d->width, d->height);
