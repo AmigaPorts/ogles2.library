@@ -101,6 +101,58 @@ static BOOL clientArrays(void)
     return ok;
 }
 
+/* A texture written and sampled within one batch must see the latest clear. */
+static BOOL sampleAttachment(GLuint framebuffer)
+{
+    GLuint vs = compileShader(GL_VERTEX_SHADER,
+        "attribute vec2 p; void main(){gl_Position=vec4(p,0.0,1.0);}");
+    GLuint fs = compileShader(GL_FRAGMENT_SHADER,
+        "precision mediump float; uniform sampler2D tex;"
+        "void main(){gl_FragColor=texture2D(tex,vec2(0.5));}");
+    GLuint program = glCreateProgram();
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "p");
+    glLinkProgram(program);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "tex"), 0);
+
+    const GLfloat vertices[] = {-1, -1, 3, -1, -1, 3};
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, vertices);
+    glEnableVertexAttribArray(0);
+    glViewport(0, 0, 16, 16);
+
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glClearColor(1, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(16, 0, 16, 16);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    GLubyte left[4] = {0}, right[4] = {0};
+    glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, left);
+    glReadPixels(24, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, right);
+    glDisableVertexAttribArray(0);
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteShader(fs);
+    glDeleteShader(vs);
+
+    const GLubyte blue[] = {0, 0, 255, 255};
+    const GLubyte red[] = {255, 0, 0, 255};
+    if (glGetError() || memcmp(left, blue, 4) || memcmp(right, red, 4)) {
+        printf("Attachment sampling failed: %u,%u,%u,%u and %u,%u,%u,%u\n",
+            left[0], left[1], left[2], left[3], right[0], right[1], right[2], right[3]);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !OGLES2Open()) {
@@ -156,6 +208,11 @@ int main(int argc, char **argv)
     GLubyte initial[4] = {0}, changed[4] = {0}, retained[4] = {0};
     glClearColor(1, 0, 1, 1);
     glClear(GL_COLOR_BUFFER_BIT);
+    /* Change both destination and clear value before forcing submission. */
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClearColor(0, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glReadPixels(2, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, initial);
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -163,6 +220,12 @@ int main(int argc, char **argv)
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, changed);
     glReadPixels(2, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, retained);
+
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
+        !clientArrays() || !sampleAttachment(framebuffer)) {
+        goto done;
+    }
 
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteTextures(1, &texture);
